@@ -886,6 +886,18 @@ unity command run_script --caller plugin --skill unity-cli --file AgentScripts/K
 <p>실행 파일을 시작해 플레이어가 응답하고 내장 Gemma 모델의 Windows CNG SHA-256 검사가 완료된 것을 확인했다. 게임 시작 버튼은 누르지 않았다. 실행 전후 저장 JSON 해시는 동일했다. <a href="../Builds/Windows-x64-20261129-startup.log">실행 로그</a></p>
 <p>실행 파일을 이동할 때는 <code>Windows-x64-20261129</code> 폴더 전체를 복사한다. Unity가 자동으로 바꾼 글꼴 캐시와 성능 테스트 리소스의 복원은 자동 검토에서 거절돼 작업 트리에 남았다. 임시 코드는 만들지 않았다. Unity CLI의 <code>build-run-test.md</code>를 참고했다.</p>
 </section>
+<section id="local-presentation-gitignore">
+<h2>발표 자료 Git 제외</h2>
+<p>2026-11-30 · 저장소 루트의 최종발표 폴더와 PPT 차트 검증용 임시 폴더를 <a href="../.gitignore">.gitignore</a>에서 제외했다.</p>
+<table><tr><th>단계</th><th>확인</th><th>상태</th></tr><tr><td>폴더별 규칙 추가</td><td>루트 경로에만 적용</td><td>완료</td></tr><tr><td>제외 상태 확인</td><td>git check-ignore 및 git status</td><td>완료</td></tr></table>
+<p>대상 폴더에 추적 중인 파일이 없어 인덱스 변경이 필요하지 않았다. 규칙 추가를 위한 임시 코드는 만들지 않았다.</p>
+</section>
+<hr><section id="windows-exe-api-credentials">
+<h2>Windows EXE의 외부 API 연결 확인</h2>
+<p>2026-11-30 · 기존 EXE의 생성 기록을 확인하고, 에디터의 API 설정 네 항목을 Windows 계정 암호화로 새 빌드 폴더에 함께 저장했다. 에디터가 레지스트리에 저장한 바이트 배열을 문자열 캐스팅으로 옮긴 값은 유효한 키 형식이 아니었다. UTF-8로 디코딩해 배포 파일과 Windows 사용자 환경 변수를 바로잡았다. <a href="../Assets/Decision_YYS/ZLLMControl_HJH/Runtime/DirectLlmSettings.cs">Windows 설정 로더</a></p>
+<p>Unity 6000.3.12f1 Windows x64 빌드에서 <code>-onewayApiCheck</code>로 실행했다. EXE가 계정 암호화 파일을 열었고, 게임 대본과 무관한 테스트 요청에서 Gemini <code>gemini-2.5-flash</code>의 정상 응답을 받아 종료 코드 0으로 끝났다. Groq와 Cloudflare는 설정을 옮겼으며 실제 응답은 시험하지 않았다. 시작 전후 저장 JSON 해시는 같았고, 이미 실패한 다음 회차 생성 작업은 재처리하지 않았다. <a href="../Builds/Windows-x64-20261130/OneWay.exe">새 OneWay.exe</a> · <a href="../Builds/Windows-x64-20261130-api-check.log">연결 검사 로그</a></p>
+<p>암호화된 설정은 같은 Windows 계정에서 읽는다. 빌드와 설정 파일은 Git에서 제외한다. 임시 검증 코드는 만들지 않았다. Unity CLI의 <code>build-run-test.md</code>와 <code>integration-advanced.md</code>를 참고했다.</p>
+</section>
 </body></html>
 
 
