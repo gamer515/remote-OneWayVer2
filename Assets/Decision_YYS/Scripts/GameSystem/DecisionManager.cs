@@ -271,16 +271,19 @@ public partial class DecisionManager : MonoBehaviour
         foreach (var facility in envController.FacilityMarkers)
             if (facility.IsShop && facility.Position.z >= activeSegmentOrigin.z && facility.Position.z < entryPosition.z + encounterStopDistance)
                 entryPosition.z = Mathf.Max(activeSegmentOrigin.z, facility.Position.z - encounterStopDistance);
+        Vector3? savedPosition = startAuthoredMine ? null : startData.SavedPlayerPosition;
+        bool migratedMineLayout = MigrateMineCorridorCheckpoint(ref savedPosition);
         Vector3 startPosition = DecisionPlayerController.ResolveStartPosition(
-            startAuthoredMine ? null : startData.SavedPlayerPosition, activeSegmentOrigin,
+            savedPosition, activeSegmentOrigin,
             envController.CurrentTerrainEndZ, entryPosition, out bool recoveredPosition,
             envController.NpcPlacement != null ? envController.NpcPlacement.LateralReach(envController.TerrainOrigin) + encounterStopDistance : 0.5f);
         playerController.Initialize(startPosition, startData.SavedPlayerRotation, envController.TerrainOrigin.x);
         if (recoveredPosition)
         {
             Debug.LogWarning($"[Player] 지형 밖 저장 위치 복구: {startData.SavedPlayerPosition} → {startPosition}. 이야기 진행은 유지합니다.", this);
-            saveService.SaveProgress(session, startPosition, playerController.CurrentRotation);
         }
+        if (recoveredPosition || migratedMineLayout && savedPosition.HasValue)
+            saveService.SaveProgress(session, startPosition, playerController.CurrentRotation);
 
         // 실제 시작 위치가 적용된 후 스트리밍과 카메라에 Player를 연결합니다.
         envController.BindPlayer(startData.Player);

@@ -8,6 +8,8 @@ internal sealed partial class MineAuthoredStory
 {
     internal const int PackVersion = 4;
     internal const float MinimumLocationGap = 12;
+    internal const float LegacyMineChunkLength = 180f;
+    internal const float CompactMineChunkLength = 144f;
     private JObject packFlow, packPool, packIncoming;
     private JArray packChunks;
     private Dictionary<string, JObject> packNpcs;
@@ -80,6 +82,7 @@ internal sealed partial class MineAuthoredStory
     private void ApplyPackLayout(TerrainData terrain, int seed, TerrainPrefabCatalog prefabs, MineNpcPlacement npcPlacement)
     {
         seed = ShortLayoutSeed ?? seed;
+        terrain.chunkLength = CompactMineChunkLength;
         var places = new List<PlaceData>();
         int chunkCount = PackMainOrder.Count();
         Vector3[] spawnPoints = npcPlacement?.LocalStorySpawnPoints() ?? new[]
@@ -183,12 +186,16 @@ internal sealed partial class MineAuthoredStory
             {
                 var location = locations[slot];
                 float z = edge - location.Depth.x;
+                float previousZ = index * CompactMineChunkLength + z;
                 var story = location.Story;
                 places.Add(new PlaceData
                 {
                     placeId = story.EncounterId, characterId = story.Npc == null ? null : PackName(story.Npc),
                     connectStoryCards = story.Id == null ? null : Prefix + story.Id,
-                    chunkIndex = index, position = new Vector3(0, 0, z),
+                    chunkIndex = 0, position = new Vector3(0, 0, previousZ),
+                    previousMineZ = previousZ,
+                    originalMineZ = index * LegacyMineChunkLength + z +
+                        (slot + 1) * (LegacyMineChunkLength - CompactMineChunkLength) / (locations.Count + 1),
                     storyActors = location.Actors, sharedStoryVisualId = story.EncounterId,
                     storyLocationId = story.Location, storyNpcId = story.Npc,
                     authoredLocationId = location.Visual, storyLocationDepth = location.Depth,
@@ -197,10 +204,41 @@ internal sealed partial class MineAuthoredStory
                 edge = z + location.Depth.y + clearance + extra;
             }
         }
+        terrain.chunkLength = LegacyMineChunkLength;
+        PackSingleCorridor(places, terrain.chunkLength, IsShort);
         terrain.places = places.ToArray();
-        terrain.groundIds = Enumerable.Range(0, chunkCount)
-            .Select(index => index == 0 ? terrain.groundId : "mine_passage_180").ToArray();
-        terrain.chunkCount = chunkCount;
+        terrain.authoredMineSectionCount = chunkCount;
+        terrain.groundIds = new[] { terrain.groundId };
+        terrain.chunkCount = 1;
+    }
+
+    private static void PackSingleCorridor(List<PlaceData> places, float length, bool keepSideStories)
+    {
+        const float minimumGap = 4f, minimumEdge = 6f;
+        float Depth(PlaceData place) => place.storyLocationDepth.y - place.storyLocationDepth.x;
+        float AvailableDepth() => length - 2f * minimumEdge - (places.Count - 1) * minimumGap;
+        for (int priority = 0; priority < (keepSideStories ? 1 : 2) && places.Sum(Depth) > AvailableDepth(); priority++)
+        {
+            for (int index = places.Count - 1; index >= 0 && places.Sum(Depth) > AvailableDepth(); index--)
+            {
+                var place = places[index];
+                if (place.storyLocationShop || place.placeId.StartsWith("MAIN-", StringComparison.Ordinal)) continue;
+                if (priority == 0 && place.connectStoryCards != null) continue;
+                places.RemoveAt(index);
+            }
+        }
+        float totalDepth = places.Sum(Depth);
+        float depthScale = totalDepth > 0f ? Mathf.Min(1f, AvailableDepth() / totalDepth) : 1f;
+        float extra = (AvailableDepth() - totalDepth * depthScale) / (places.Count + 1);
+        float edge = minimumEdge + extra;
+        foreach (var place in places)
+        {
+            place.mineVisualDepthScale = depthScale;
+            place.storyLocationDepth *= depthScale;
+            place.position.z = edge - place.storyLocationDepth.x;
+            foreach (var actor in place.storyActors) actor.position.z *= depthScale;
+            edge = place.position.z + place.storyLocationDepth.y + minimumGap + extra;
+        }
     }
 
     private static Vector2 RenderedDepth(GameObject prefab)

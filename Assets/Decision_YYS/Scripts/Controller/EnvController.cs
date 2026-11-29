@@ -148,7 +148,8 @@ public class EnvController : MonoBehaviour
             return false;
         }
 
-        if (varyRooms && !TerrainFacilityPlan.FitAuthoredPlaces(terrainData, !terrainBuilder.HasChapter(chapterName)))
+        if (varyRooms && terrainData.authoredMineSectionCount == 0 &&
+            !TerrainFacilityPlan.FitAuthoredPlaces(terrainData, !terrainBuilder.HasChapter(chapterName)))
         {
             Debug.LogError($"청크당 장소 상한 안에서 필수 장소를 모두 배치할 수 없습니다: {terrainPath}", this);
             return false;

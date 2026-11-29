@@ -76,72 +76,42 @@ public sealed class TerrainBuilder
     private const string RoadsideEncounterPrefix = "RoadsideNpc_Gap_";
     private const string CentralRoadsideKey = "npc:center";
     private const float RoadsideEncounterReach = 6.5f;
-    private const float ShortcutEncounterReach = 1.6f;
+    private readonly struct ShortcutLane
+    {
+        internal readonly float X, EntryZ, ExitZ;
+        internal readonly Transform Actor;
+
+        internal ShortcutLane(float x, float entryZ, float exitZ, Transform actor)
+        {
+            X = x;
+            EntryZ = entryZ;
+            ExitZ = exitZ;
+            Actor = actor;
+        }
+    }
+
+    private readonly Dictionary<(int Chunk, string Location, int Side), ShortcutLane> shortcutLanes = new();
 
     internal bool TryGetShortcutRoute(TerrainPlaceRegistry registry, PlaceData place, int side,
         float height, float encounterStopDistance, out Vector3[] route, out Transform actor)
     {
         route = null;
         actor = null;
-        var location = FindStoryPlace(registry, place);
-        if (location == null || !TryWorldBounds(location, out var bounds)) return false;
+        var segment = segments.Find(candidate => candidate.Registry == registry);
+        if (segment == null || !shortcutLanes.TryGetValue((segment.FirstGlobalChunkIndex + place.chunkIndex,
+                "Place_" + (place.sharedStoryVisualId ?? place.placeId), side), out var lane) ||
+            lane.Actor == null || !lane.Actor.gameObject.activeInHierarchy) return false;
 
-        Vector3 origin = registry.GetChunkWorldPosition(place.chunkIndex);
-        float entryZ = bounds.min.z - 2f, exitZ = bounds.max.z + 2f;
-        const float clearance = .55f;
-        var blockers = new List<Bounds>();
-        var roadsideActors = new List<Transform>();
-        foreach (Transform child in location.parent)
+        float centerX = registry.GetChunkWorldPosition(place.chunkIndex).x;
+        float entryZ = Mathf.Min(lane.EntryZ, lane.Actor.position.z - encounterStopDistance);
+        route = new[]
         {
-            if (child == location || !child.gameObject.activeInHierarchy) continue;
-            if (child.name.StartsWith("RoadsideNpc_", System.StringComparison.Ordinal))
-                roadsideActors.Add(child);
-            else if ((child.name.StartsWith("Place_", System.StringComparison.Ordinal) ||
-                child.name.StartsWith("Roadside_", System.StringComparison.Ordinal)) &&
-                TryWorldBounds(child, out var obstacle)) blockers.Add(obstacle);
-        }
-
-        bool Clear(Vector3 a, Vector3 b) => !blockers.Any(blocker =>
-            Mathf.Min(a.x, b.x) < blocker.max.x + clearance && Mathf.Max(a.x, b.x) > blocker.min.x - clearance &&
-            Mathf.Min(a.z, b.z) < blocker.max.z + clearance && Mathf.Max(a.z, b.z) > blocker.min.z - clearance);
-
-        bool InShortcutReach(Vector3 position, float laneX)
-        {
-            if ((position.x - origin.x) * side <= 0f) return false;
-
-            // An actor just beyond a turn can still be within reach of the chosen side of the route.
-            float dx = position.x - laneX;
-            float dz = position.z - Mathf.Clamp(position.z, entryZ, exitZ);
-            return dx * dx + dz * dz <= ShortcutEncounterReach * ShortcutEncounterReach;
-        }
-
-        float edge = side < 0 ? bounds.min.x : bounds.max.x;
-        var exit = new Vector3(origin.x, height, exitZ);
-        for (float margin = 1.25f; margin <= 3.25f; margin += .5f)
-        {
-            float x = edge + side * margin;
-            if ((x - origin.x) * side < 4.25f || Mathf.Abs(x - origin.x) > 10.5f) continue;
-            var candidateActor = roadsideActors.Where(candidate =>
-                    InShortcutReach(candidate.position, x))
-                .OrderBy(candidate => candidate.position.z).FirstOrDefault();
-            float approachZ = candidateActor == null ? entryZ :
-                Mathf.Min(entryZ, candidateActor.position.z - encounterStopDistance);
-            var entry = new Vector3(origin.x, height, approachZ);
-            var sideEntry = new Vector3(x, height, approachZ);
-            var sideExit = new Vector3(x, height, exitZ);
-            if (!Clear(entry, sideEntry) || !Clear(sideEntry, sideExit) || !Clear(sideExit, exit)) continue;
-            if (candidateActor == null)
-            {
-                route ??= new[] { entry, sideEntry, sideExit, exit };
-                continue;
-            }
-            route = new[] { entry, sideEntry, sideExit, exit };
-            actor = candidateActor;
-            return true;
-        }
-        return route != null;
+            new Vector3(centerX, height, entryZ), new Vector3(lane.X, height, entryZ),
+            new Vector3(lane.X, height, lane.ExitZ), new Vector3(centerX, height, lane.ExitZ)
+        };
+        actor = lane.Actor;
+        return true;
     }
-
     private static bool TryWorldBounds(Transform root, out Bounds bounds)
     {
         bounds = default;
@@ -264,6 +234,7 @@ public sealed class TerrainBuilder
         chunkInstances.Remove(globalChunkIndex);
         chunkMapPoints.Remove(globalChunkIndex);
         chunkMapBounds.Remove(globalChunkIndex);
+        RemoveShortcutLanes(globalChunkIndex);
 
         int localChunkIndex = globalChunkIndex - segment.FirstGlobalChunkIndex;
         GameObject chunk = new GameObject($"Chunk_{globalChunkIndex}");
@@ -278,16 +249,9 @@ public sealed class TerrainBuilder
             foreach (Transform child in ground.transform)
                 if (child.name.StartsWith("Place_", System.StringComparison.Ordinal))
                     child.gameObject.SetActive(false);
-        if (ground != null && segment.Data.places.Any(place => place.authoredLocationId != null))
-        {
-            // The story layout owns the locations and NPCs on this ground.
-            ground.transform.Find("02_Buildings")?.gameObject.SetActive(false);
-            ground.transform.Find("04_NPCs")?.gameObject.SetActive(false);
-            var decorations = ground.transform.Find("03_Decorations");
-            if (decorations != null)
-                foreach (Transform decoration in decorations)
-                    if (decoration.name != "Decor_MineEdges") decoration.gameObject.SetActive(false);
-        }
+        if (ground != null &&
+            segment.Data.places.Any(place => place.authoredLocationId != null))
+            HideAuthoredMineDuplicates(ground.transform);
         var mapPoints = new List<MapPoint>();
         CreatePlaces(segment, localChunkIndex, chunk.transform, ground, mapPoints);
         CreateMineRoadsideDecorations(segment, localChunkIndex, chunk.transform, mapPoints);
@@ -320,7 +284,7 @@ public sealed class TerrainBuilder
         return false;
     }
 
-    private static void CreateMineRoadsideDecorations(TerrainSegment segment, int chunkIndex, Transform chunk,
+    private void CreateMineRoadsideDecorations(TerrainSegment segment, int chunkIndex, Transform chunk,
         List<MapPoint> mapPoints)
     {
         string groundId = segment.Data.groundIds?.ElementAtOrDefault(chunkIndex) ?? segment.Data.groundId;
@@ -330,12 +294,12 @@ public sealed class TerrainBuilder
 
         Vector3 origin = segment.Registry.GetChunkWorldPosition(chunkIndex);
         var occupied = new List<Bounds>();
-        var places = new List<Bounds>();
+        var places = new List<(Transform Location, Bounds Bounds)>();
         foreach (Transform child in chunk)
         {
             if (!child.name.StartsWith("Place_", System.StringComparison.Ordinal)) continue;
             if (!TryWorldBounds(child, out var placeBounds)) continue;
-            places.Add(placeBounds);
+            places.Add((child, placeBounds));
             occupied.Add(placeBounds);
         }
         foreach (var slot in segment.Facilities.Where(slot => slot.Chunk == chunkIndex))
@@ -348,7 +312,7 @@ public sealed class TerrainBuilder
         float chunkEnd = origin.z + segment.Data.chunkLength - 6f;
         var gaps = new List<(float start, float end)>();
         float previousEnd = float.NegativeInfinity;
-        foreach (var place in places.OrderBy(bounds => bounds.min.z))
+        foreach (var place in places.Select(item => item.Bounds).OrderBy(bounds => bounds.min.z))
         {
             float start = Mathf.Max(previousEnd, chunkStart);
             float end = Mathf.Min(place.min.z, chunkEnd);
@@ -369,6 +333,7 @@ public sealed class TerrainBuilder
         }
 
         float Roll(string key) => (float)MineChapterSettings.Roll(segment.RunSeed, chunkIndex, key);
+        var reservedPaths = new List<Bounds>();
         bool Fits(Bounds bounds, float outerLimit, bool central)
         {
             if (bounds.min.z < origin.z + 6f || bounds.max.z > origin.z + segment.Data.chunkLength - 6f ||
@@ -377,7 +342,7 @@ public sealed class TerrainBuilder
             float coreHalfWidth = central ? .65f : corridorHalfWidth;
             if (bounds.min.x < origin.x + coreHalfWidth && bounds.max.x > origin.x - coreHalfWidth)
                 return false;
-            return !occupied.Any(other => bounds.min.x < other.max.x + clearance &&
+            return !occupied.Concat(reservedPaths).Any(other => bounds.min.x < other.max.x + clearance &&
                 bounds.max.x > other.min.x - clearance && bounds.min.z < other.max.z + clearance &&
                 bounds.max.z > other.min.z - clearance);
         }
@@ -437,6 +402,7 @@ public sealed class TerrainBuilder
             placedNpcs++;
             break;
         }
+        ReserveShortcutLanes(segment, chunkIndex, chunk, origin, places, occupied, reservedPaths, mapPoints);
         var npcPoints = Candidates(chunkStart, chunkEnd);
         var sides = new[] { -1, 1 }.OrderBy(side => Roll("roadside-npc:side:" + side)).ToArray();
         foreach (int side in sides)
@@ -464,6 +430,89 @@ public sealed class TerrainBuilder
             }
         }
     }
+    private void ReserveShortcutLanes(TerrainSegment segment, int chunkIndex, Transform chunk, Vector3 origin,
+        List<(Transform Location, Bounds Bounds)> places, List<Bounds> occupied, List<Bounds> reservedPaths,
+        List<MapPoint> mapPoints)
+    {
+        const float outerLimit = 10.5f, pathClearance = .55f;
+        int globalChunk = segment.FirstGlobalChunkIndex + chunkIndex;
+        var prefabs = segment.PrefabCatalog.MineRoadsideNpcs
+            .Where(prefab => prefab != null)
+            .Select(prefab => (Prefab: prefab, Bounds: MineAuthoredStory.RenderedBounds(prefab)))
+            .Where(item => item.Bounds.size.sqrMagnitude > .001f).ToArray();
+        foreach (var (location, bounds) in places.OrderBy(item => item.Bounds.center.z))
+        {
+            int placed = 0;
+            foreach (int side in new[] { -1, 1 })
+                if (TryReserve(location, bounds, side)) placed++;
+            if (placed == 0)
+                Debug.LogError($"[샛길] {location.name}의 안전한 NPC 위치를 찾지 못했습니다.", location);
+        }
+
+        bool TryReserve(Transform location, Bounds bounds, int side)
+        {
+            float entry = Mathf.Max(origin.z + .6f, bounds.min.z - 1.25f);
+            float exit = Mathf.Min(origin.z + segment.Data.chunkLength - .6f, bounds.max.z + 1.25f);
+            float edge = side < 0 ? bounds.min.x : bounds.max.x;
+            string key = $"{location.name}:{side}";
+            var models = prefabs.OrderBy(item =>
+                MineChapterSettings.Roll(segment.RunSeed, chunkIndex, key + ":" + item.Prefab.name)).ToArray();
+            Quaternion rotation = Quaternion.Euler(0f, side < 0 ? -90f : 90f, 0f);
+            for (float margin = .85f; margin <= 3.35f; margin += .5f)
+            {
+                float lane = edge + side * margin;
+                if ((lane - origin.x) * side < 4.25f || Mathf.Abs(lane - origin.x) > outerLimit - pathClearance) continue;
+                var path = new[]
+                {
+                    PathBounds(origin.x, lane, entry, entry),
+                    PathBounds(lane, lane, entry, exit),
+                    PathBounds(lane, origin.x, exit, exit)
+                };
+                if (path.Any(part => occupied.Any(other => Overlaps(part, other)))) continue;
+                foreach (var (prefab, modelBounds) in models)
+                foreach (int flank in new[] { 1, -1 })
+                foreach (float fraction in new[] { .5f, .7f, .3f, .85f, .15f })
+                {
+                    float x = lane + side * flank * 1.35f;
+                    float z = Mathf.Lerp(Mathf.Max(bounds.min.z, entry + 2.1f), bounds.max.z, fraction);
+                    var point = new Vector3(x, origin.y, z);
+                    var size = new Vector3(modelBounds.size.z, modelBounds.size.y, modelBounds.size.x);
+                    var actorBounds = new Bounds(point + Vector3.up * modelBounds.extents.y, size);
+                    if (actorBounds.min.x < origin.x - outerLimit || actorBounds.max.x > origin.x + outerLimit ||
+                        actorBounds.min.z < entry + pathClearance || actorBounds.max.z > exit - pathClearance ||
+                        path.Any(part => Overlaps(part, actorBounds)) ||
+                        reservedPaths.Any(part => Overlaps(part, actorBounds)) ||
+                        occupied.Any(other => Overlaps(other, actorBounds, .25f))) continue;
+
+                    var offset = new Vector3(modelBounds.center.x, modelBounds.min.y, modelBounds.center.z);
+                    var actor = Object.Instantiate(prefab, point - rotation * offset, rotation, chunk).transform;
+                    actor.name = $"ShortcutNpc_{key}";
+                    shortcutLanes.Add((globalChunk, location.name, side), new ShortcutLane(lane, entry, exit, actor));
+                    occupied.Add(actorBounds);
+                    reservedPaths.AddRange(path);
+                    mapPoints.Add(new MapPoint(actor, MapPointKind.RoadsideNpc));
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        Bounds PathBounds(float fromX, float toX, float fromZ, float toZ) =>
+            new(new Vector3((fromX + toX) * .5f, origin.y, (fromZ + toZ) * .5f),
+                new Vector3(Mathf.Abs(toX - fromX) + pathClearance * 2f, 1f,
+                    Mathf.Abs(toZ - fromZ) + pathClearance * 2f));
+
+        static bool Overlaps(Bounds a, Bounds b, float margin = 0f) =>
+            a.min.x < b.max.x + margin && a.max.x > b.min.x - margin &&
+            a.min.z < b.max.z + margin && a.max.z > b.min.z - margin;
+    }
+
+    private void RemoveShortcutLanes(int globalChunk)
+    {
+        foreach (var key in shortcutLanes.Keys.Where(key => key.Chunk == globalChunk).ToArray())
+            shortcutLanes.Remove(key);
+    }
+
     public void UnloadOutsideRange(int minimumChunkIndex, int maximumChunkIndex)
     {
         // 등록된 지형과 배치 정보는 인스턴스보다 오래 유지되어 같은 청크를 다시 생성할 수 있습니다.
@@ -475,6 +524,7 @@ public sealed class TerrainBuilder
             chunkInstances.Remove(index);
             chunkMapPoints.Remove(index);
             chunkMapBounds.Remove(index);
+            RemoveShortcutLanes(index);
             if (chunk == null) continue;
             chunk.SetActive(false);
             Object.Destroy(chunk);
@@ -503,11 +553,23 @@ public sealed class TerrainBuilder
 
         GameObject groundPrefab = segment.GroundPrefabs[localChunkIndex];
         if (groundPrefab == null) return null;
-
-        GameObject ground = Object.Instantiate(groundPrefab,
-            segment.Registry.GetChunkWorldPosition(localChunkIndex), Quaternion.identity, chunkParent);
+        Vector3 origin = segment.Registry.GetChunkWorldPosition(localChunkIndex);
+        GameObject ground = Object.Instantiate(groundPrefab, origin, Quaternion.identity, chunkParent);
         ground.name = $"Ground_{localChunkIndex}_{groundPrefab.name}";
         return ground;
+    }
+
+    private static void HideAuthoredMineDuplicates(Transform ground)
+    {
+        ground.Find("02_Buildings")?.gameObject.SetActive(false);
+        ground.Find("04_NPCs")?.gameObject.SetActive(false);
+        foreach (Transform child in ground)
+            if (child.name.StartsWith("Place_", System.StringComparison.Ordinal))
+                child.gameObject.SetActive(false);
+        var decorations = ground.Find("03_Decorations");
+        if (decorations == null) return;
+        foreach (Transform decoration in decorations)
+            if (decoration.name != "Decor_MineEdges") decoration.gameObject.SetActive(false);
     }
 
     private static void CreatePlaces(
@@ -540,7 +602,12 @@ public sealed class TerrainBuilder
                 group.position = segment.Registry.GetWorldPosition(place);
                 if (place.authoredLocationId != null && segment.PrefabCatalog != null &&
                     segment.PrefabCatalog.TryGetPrefab(place.authoredLocationId, out var locationPrefab))
-                    Object.Instantiate(locationPrefab, group);
+                {
+                    var facility = Object.Instantiate(locationPrefab, group);
+                    var scale = facility.transform.localScale;
+                    scale.z *= place.mineVisualDepthScale;
+                    facility.transform.localScale = scale;
+                }
                 for (int index = 0; index < place.storyActors.Length; index++)
                 {
                     var actor = place.storyActors[index];

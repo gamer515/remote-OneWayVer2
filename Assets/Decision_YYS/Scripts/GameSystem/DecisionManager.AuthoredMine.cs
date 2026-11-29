@@ -19,6 +19,67 @@ public partial class DecisionManager
     private bool AuthoredBossUnlocked() =>
         StoryPack.PackMainOrder.All(id => Authored.flags.Contains(id + ":delivered"));
 
+    private bool MigrateMineCorridorCheckpoint(ref Vector3? savedPosition)
+    {
+        const int singleChunkLayoutVersion = 3;
+        var terrain = envController.MineCollectorTerrain;
+        int previousVersion = loadedProgress.mineCorridorLayoutVersion;
+        if (terrain == null || terrain.Data.authoredMineSectionCount == 0 ||
+            previousVersion >= singleChunkLayoutVersion) return false;
+
+        bool originalLength = previousVersion == 0;
+        float origin = terrain.Registry.GetChunkWorldPosition(0).z;
+        if (savedPosition is Vector3 position)
+        {
+            position.z = CompactMineZ(terrain, position.z, originalLength);
+            savedPosition = position;
+        }
+        var mineProgress = guideProgress.mineChapter;
+        if (mineProgress.taxPatrolActive) MigratePatrol(mineProgress);
+        if (mineProgress.collectorPatrols != null)
+            foreach (var patrol in mineProgress.collectorPatrols) MigratePatrol(patrol);
+        loadedProgress.mineCorridorLayoutVersion = singleChunkLayoutVersion;
+        return true;
+
+        void MigratePatrol(MineCollectorProgress patrol)
+        {
+            patrol.collectorZ = CompactMineZ(terrain, patrol.collectorZ, originalLength);
+            if (patrol.collectorPositions != null)
+                for (int i = 0; i < patrol.collectorPositions.Length; i++)
+                    patrol.collectorPositions[i].z = CompactMineZ(terrain, patrol.collectorPositions[i].z, originalLength);
+            patrol.collectorRouteStartZ = origin;
+            patrol.collectorRouteEndZ = patrol.collectorEntryZ = terrain.EndZ;
+            patrol.collectorChunkIndex = 0;
+            patrol.collectorGlobalChunk = terrain.FirstChunk;
+            if (!patrol.collectorPending && !patrol.collectorReturning)
+            {
+                int nextDoor = terrain.Data.places.Count(place =>
+                    origin + place.position.z + place.storyLocationDepth.x < patrol.collectorZ) - 1;
+                MineCollectorProcession.RebaseInspection(patrol, nextDoor);
+            }
+        }
+    }
+
+    internal static float CompactMineZ(EnvController.RegisteredTerrain terrain, float previousZ, bool originalLength = true)
+    {
+        float origin = terrain.Registry.GetChunkWorldPosition(0).z;
+        float oldLength = (originalLength ? MineAuthoredStory.LegacyMineChunkLength : MineAuthoredStory.CompactMineChunkLength) *
+            terrain.Data.authoredMineSectionCount;
+        float localZ = previousZ - origin;
+        if (localZ < 0f) return previousZ;
+        if (localZ >= oldLength) return terrain.EndZ + localZ - oldLength;
+
+        float oldAnchor = 0f, newAnchor = 0f;
+        foreach (var place in terrain.Data.places)
+        {
+            float next = originalLength ? place.originalMineZ : place.previousMineZ;
+            if (localZ <= next)
+                return origin + Mathf.Lerp(newAnchor, place.position.z, Mathf.InverseLerp(oldAnchor, next, localZ));
+            oldAnchor = next;
+            newAnchor = place.position.z;
+        }
+        return origin + Mathf.Lerp(newAnchor, terrain.Data.chunkLength, Mathf.InverseLerp(oldAnchor, oldLength, localZ));
+    }
     private bool PrepareAuthoredMineProgress()
     {
         var pack = envController.AuthoredMine;
@@ -259,6 +320,7 @@ public partial class DecisionManager
             return;
         }
         if (selectedGearIndex != 0) return;
+        currentState = StoryState.Transitioning;
         uiController.StopDialogueVoice();
         var chapter = currentOmnibus.chapters[chapterIndex];
         RelayCompletedEpisode();

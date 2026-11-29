@@ -67,7 +67,8 @@ public partial class DecisionManager
         switch (Authored.storyPackFrame)
         {
             case PackShortcutDirection:
-                ShowAuthoredCard("어느 쪽 샛길로 돌아갈까요?", "안내", new[] { "왼편으로 가기", "오른편으로 가기", "돌아가기" });
+                ShowAuthoredCard("어느 쪽 샛길로 돌아갈까요?", "안내", AvailablePackShortcutSides()
+                    .Select(side => side < 0 ? "왼편으로 가기" : "오른편으로 가기").Append("돌아가기").ToArray());
                 break;
             case PackShortcutFee:
                 var (amount, types) = ShortcutFee(story);
@@ -86,7 +87,7 @@ public partial class DecisionManager
                 break;
             case PackShortcutGame:
             case PackShortcutToss:
-                if (!TryGetPackShortcut(Authored.storyPackShortcutSide, out _, out packShortcutActor) || !packShortcutActor)
+                if (!TryGetSavedPackShortcut(out _, out packShortcutActor))
                     ShowPackLines(null, PackShortcutExit);
                 else if (Vector3.ProjectOnPlane(playerController.CurrentPosition - packShortcutActor.position, Vector3.up)
                     .sqrMagnitude < Mathf.Pow(encounterStopDistance - .05f, 2f))
@@ -125,20 +126,12 @@ public partial class DecisionManager
         switch (Authored.storyPackFrame)
         {
             case PackShortcutDirection:
-                if (selected == 2) ReturnFromShortcutOffer();
-                else if (selected == 0 || selected == 1)
+                var sides = AvailablePackShortcutSides();
+                if (selected == sides.Length) ReturnFromShortcutOffer();
+                else if ((uint)selected < (uint)sides.Length)
                 {
-                    int side = selected == 0 ? -1 : 1;
-                    if (!TryGetPackShortcut(side, out _, out _))
-                    {
-                        Debug.LogWarning($"[샛길] {activePlaceId}: {(side < 0 ? "왼편" : "오른편")} 우회 경로를 확보할 수 없습니다.", this);
-                        ReturnFromShortcutOffer("이쪽은 돌아갈 공간이 없어요.");
-                    }
-                    else
-                    {
-                        Authored.storyPackShortcutSide = side;
-                        ShowPackLines(null, PackShortcutFee);
-                    }
+                    Authored.storyPackShortcutSide = sides[selected];
+                    ShowPackLines(null, PackShortcutFee);
                 }
                 break;
             case PackShortcutFee:
@@ -203,7 +196,7 @@ public partial class DecisionManager
     private void BeginPackShortcutWalk()
     {
         if (npcPaymentConfirmed && npcPaymentRoot != null) return;
-        if (!TryGetPackShortcut(Authored.storyPackShortcutSide, out var route, out var actor))
+        if (!TryGetSavedPackShortcut(out var route, out var actor))
         {
             // A paid route may be restored before a changed map is repaired.
             ShowAuthoredCard("지금은 샛길을 불러올 수 없어요. 버튼을 누르면 다시 확인합니다.", "안내", null);
@@ -236,6 +229,18 @@ public partial class DecisionManager
         SaveGuideCheckpoint();
         SaveEncounterState("card");
         playerController.MoveAlongPath(route, GetJourneySpeedMultiplier());
+    }
+
+    private int[] AvailablePackShortcutSides() => new[] { -1, 1 }
+        .Where(side => TryGetPackShortcut(side, out _, out _)).ToArray();
+
+    private bool TryGetSavedPackShortcut(out Vector3[] route, out Transform actor)
+    {
+        int side = Authored.storyPackShortcutSide;
+        if (TryGetPackShortcut(side, out route, out actor)) return true;
+        if (!TryGetPackShortcut(-side, out route, out actor)) return false;
+        Authored.storyPackShortcutSide = -side;
+        return true;
     }
 
     private bool TryCompletePackShortcutWalk()

@@ -43,8 +43,7 @@ public partial class DecisionManager
 
         pendingEncounter = null;
         roadsideStep = RoadsideStep.None;
-        if (IsMineBossEpisode &&
-            (Authored?.nodeId is BossEntry or BossChoices or BossStudy || loadedProgress?.interactionPhase == "walking"))
+        if (IsMineBossEpisode)
         {
             BeginExploration();
             BeginAuthoredBossApproach();

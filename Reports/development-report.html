@@ -792,6 +792,32 @@ unity command run_script --caller plugin --skill unity-cli --file AgentScripts/K
 <p>소스는 <a href="../Assets/Decision_YYS/Scripts/Ai/LocalStoryNative.cs">로컬 추론 설정</a>, <a href="../Assets/Decision_YYS/ZLLMControl_HJH/Runtime/DirectLlmClient.cs">공급자 재시도 처리</a>, <a href="../Assets/Decision_YYS/Scripts/Ai/LocalStoryPlayerSmoke.cs">격리 실행 검증</a>에서 확인할 수 있다. 다른 PC로 옮길 때는 Windows-x64-1760x990-Stable 폴더 전체를 복사한다.</p>
 <p>열려 있던 에디터에서 Unity 패키지의 문자 변환 오류가 발생해, 영문 경로 작업 복사본에서 배포 및 검증 빌드를 수행했다. 작업 복사본 <code>C:\Users\PC\AppData\Local\Temp\OneWayStability-20261126160529</code> 안의 임시 빌드 스크립트 <code>Assets/Editor/OneWayStabilityBuild.cs</code>와 작업 복사본은 정리 대기 상태다. 검증 사본과 로그는 <code>Builds/OneWayStabilityProbe/Batch</code>에 보관한다.</p>
 </section>
+<hr><section id="compact-mine-boss-approach">
+<h2>갱도 일반 청크 압축과 보스 앞 전투</h2>
+<p>2026-11-29 · 기준 <code>96458a05</code>. 일반 청크를 180→144유닛으로 줄였다. 장소와 NPC 크기, 이야기 순서, 필수 장소를 유지한 채 장소 사이와 청크 양끝의 남는 길이를 줄였다. 기존 지형 바닥과 외곽 모델은 전진축으로 맞췄다. <a href="../Assets/Decision_YYS/Scripts/GameSystem/MineAuthoredStory.Pack.cs">장소 배치</a> · <a href="../Assets/Decision_YYS/Scripts/GameSystem/Terrain/TerrainBuilder.cs">지형</a></p>
+<table><tr><th>단계</th><th>Unity Play 검증</th></tr>
+<tr><td>청크와 등장</td><td>축약 이야기의 두 일반 청크 합계는 360→288유닛이다. 실제 바닥과 미니맵 경계, 징수원 순찰 시작·끝이 Z 0·144·288에 맞았다. 실제 등록 경로에 MAIN-01과 MAIN-02가 순서대로 있었고, 축약·긴 이야기에서 각각 8개 시드로 장소 외곽을 확인했다.</td></tr>
+<tr><td>이어하기</td><td>이전 저장의 Z 193은 둘째 청크 안의 Z 152.58로 옮겨졌다. 징수원 경계도 같은 방식으로 옮겼고 고지서는 이어졌다. 변환한 저장을 다시 열어 위치가 다시 줄어들지 않는 것을 확인했다. <a href="../Assets/Decision_YYS/Scripts/GameSystem/DecisionManager.AuthoredMine.cs">체크포인트 변환</a></td></tr>
+<tr><td>보스</td><td>마지막 일반 청크 끝까지 걸은 뒤 보스 에피소드에서 추가 진행 입력 없이 이동을 시작했다. 보스 7유닛 앞인 Z 306에 멈췄다. 독서 선택과 결과 닫기 뒤 같은 자리에서 선택지로 돌아왔고, 보스 앞 학습·선택 저장도 복원됐다. 싸우기를 연속 호출해도 LoadingScene과 3DBattleScene이 한 번씩 열렸다. <a href="../Assets/Decision_YYS/Scripts/GameSystem/DecisionManager.Encounters.cs">보스 에피소드 진입</a></td></tr></table>
+<p>격리 저장에서 조우 순서를 확인하고, 완료 플래그를 설정해 마지막 이동과 보스 전환을 재현했다. 전체 대사를 처음부터 끝까지 플레이하지 않았다. 임시 검증기 <code>Builds/CompactMineReview/ReviewCompactMine.cs</code>와 격리 저장은 Git에서 제외했고 정리 대기 상태다. <a href="../Builds/CompactMineReview/Verification.log">검증 로그</a></p>
+</section>
+<hr><section id="single-mine-corridor-chunk">
+<h2>일반 갱도 한 청크와 별도 보스 청크</h2>
+<p>2026-11-29 · 일반 갱도는 원래 크기의 180유닛 바닥 프리팹 하나만 사용한다. 보스 청크는 그 바로 뒤에 별도로 등록한다. 메인 이야기와 상점은 기존 순서로 배치한다. 공간이 부족하면 일반 장식 장소를 먼저 빼고, 긴 이야기 모드에서는 필요한 경우 선택 부가 조우도 줄인다. <a href="../Assets/Decision_YYS/Scripts/GameSystem/MineAuthoredStory.Pack.cs">이야기 위치</a> · <a href="../Assets/Decision_YYS/Scripts/Controller/EnvController.cs">청크 등록</a></p>
+<table><tr><th>단계</th><th>검증</th></tr>
+<tr><td>일반 갱도와 순찰</td><td>Unity Play에서 스트리밍 일반 청크가 하나이고, 미니맵과 새 징수원 경계가 Z 0–180에 맞는지 검사했다. 축약·긴 이야기 설정에서 각각 8개 시드로 메인 이야기와 배치된 장소 외곽이 한 일반 청크 안에 들어가는지 검사했다.</td></tr>
+<tr><td>이어하기와 보스</td><td>이전 플레이어 좌표와 순찰·세금 고지 상태 복원, 반복 이어하기, 보스 앞 도착·학습 복귀·전투 입장을 검사했다. 보스 청크 시작은 Z 180이다. <a href="../Assets/Decision_YYS/Scripts/GameSystem/DecisionManager.AuthoredMine.cs">저장 변환과 보스</a></td></tr></table>
+<p>임시 검증기 <code>Builds/MergedMineReview/ReviewMergedMine.cs</code>와 격리 저장은 Git에서 제외했고 정리 대기 상태다. <a href="../Builds/MergedMineReview/Verification.log">Play 검증 로그</a></p>
+</section>
+<hr><section id="dedicated-mine-shortcut-npcs">
+<h2>갱도 장소별 샛길 NPC</h2>
+<p>2026-11-29 · 180유닛 일반 갱도의 장소마다 왼편과 오른편에서 안전한 샛길 후보를 검사한다. 시설이나 이미 배치한 NPC와 겹치면 같은 쪽의 위치와 간격을 바꿔 다시 확인한다. 샛길 NPC는 위치와 방향별로 배정하며, 장식과 나머지 길가 배치는 확보한 보행 공간을 비운다. <a href="../Assets/Decision_YYS/Scripts/GameSystem/Terrain/TerrainBuilder.cs">배치·경로·미니맵</a></p>
+<table><tr><th>단계</th><th>Unity Play 결과</th></tr>
+<tr><td>배치</td><td>실제 축약 플레이의 장소 8곳에 전용 NPC 15명과 마크 15개가 배치됐다. 축약·긴 이야기 모드에서 각각 8개 시드를 써 모든 배치 장소에 최소 한 명이 있고, NPC 소유권과 청크 경계 및 마크 수가 맞는지 확인했다.</td></tr>
+<tr><td>상호작용</td><td>대화 가능한 장소 4곳에서 이용료 납부 이후의 이동 상태를 재현했다. 각 장소의 전용 NPC를 향하고 조우 후 기존 동전 던지기와 결투가 표시됐다. 실제 미니게임 승부와 이용료 차감은 이 검증에 포함하지 않았다. <a href="../Assets/Decision_YYS/Scripts/GameSystem/DecisionManager.StoryPack.Shortcut.cs">샛길 분기</a></td></tr>
+<tr><td>재진입·이어하기</td><td>청크 제거 시 마크가 정리됐고, 다시 로드하거나 이어하기 해도 NPC·마크가 같은 수량과 이름으로 한 번씩 생성됐다.</td></tr></table>
+<p>임시 검증기 <code>Builds/DedicatedShortcutReview/ReviewDedicatedShortcuts.cs</code>와 격리 저장은 Git 제외 및 정리 대기 상태다. <a href="../Builds/DedicatedShortcutReview/Verification.log">Play 검증 로그</a></p>
+</section>
 </body></html>
 
 

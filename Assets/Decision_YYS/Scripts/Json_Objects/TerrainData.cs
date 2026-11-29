@@ -9,6 +9,7 @@ public class TerrainData
     public string[] groundIds;
     public int chunkCount;
     public float chunkLength;
+    [System.NonSerialized] internal int authoredMineSectionCount;
     public PlaceData[] places;
     public TerrainFacilityRule[] facilityRules;
     public float facilitySpacing;
@@ -22,6 +23,7 @@ public class PlaceData
     [System.NonSerialized] internal string sharedStoryVisualId, authoredLocationId;
     [System.NonSerialized] internal string storyLocationId, storyNpcId;
     [System.NonSerialized] internal Vector2 storyLocationDepth;
+    [System.NonSerialized] internal float previousMineZ, originalMineZ, mineVisualDepthScale = 1f;
     [System.NonSerialized] internal bool storyLocationShop;
     [System.NonSerialized] public int originalChunkIndex = -1;
     public Vector3[] spawnPoints;

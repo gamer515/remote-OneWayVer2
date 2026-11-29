@@ -180,6 +180,15 @@ public sealed class MineCollectorProcession : MonoBehaviour
         preparationZ = routeDoors.Length > 0 ? Mathf.Max(chunkStart, routeDoors[0].entrance - gatheringDistance) : chunkStart;
     }
 
+    internal static void RebaseInspection(MineCollectorProgress state, int nextDoor)
+    {
+        state.collectorPhase = (int)Phase.RowMarch;
+        state.collectorStop = nextDoor;
+        state.collectorWait = state.collectorNpcPause = 0;
+        state.collectorNpcPauseIndex = state.collectorNpcWitnessIndex = 0;
+        state.collectorNpcActorIndex = state.collectorNpcWitnessActor = 0;
+    }
+
     public void BeginRoute(float startZ, float endZ, int chunkIndex, float? spawnZ = null)
     {
         if (spawnZ.HasValue) progress.collectorEntryZ = spawnZ.Value;
