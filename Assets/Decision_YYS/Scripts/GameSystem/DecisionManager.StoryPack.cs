@@ -92,9 +92,9 @@ public partial class DecisionManager
             string key = LocalStoryDialogueQueue.AuthoredJobId(activeEncounterPath, npcId);
             if (previousPackDialogue != null && previousPackDialogue.TryGetValue(key, out var job))
             {
-                var previous = job.emotionLines.FirstOrDefault(value => value.authoredLinePath == path &&
-                    value.originalText == original);
-                if (!string.IsNullOrEmpty(previous?.generatedText))
+                var previous = job.emotionLines.FirstOrDefault(value => value != null && value.authoredLinePath == path &&
+                    value.originalText == original && !string.IsNullOrWhiteSpace(value.generatedText));
+                if (previous != null)
                     line["text"] = previous.generatedText;
             }
         }
@@ -153,7 +153,7 @@ public partial class DecisionManager
         return queue.jobs.Where(job => job.authoredPack && job.model == DirectStoryGenerator.ModelName &&
             LocalStoryDialogueQueue.AuthoredMode(job, mode) == currentMode &&
             job.status == "Ready" && job.targetRun == session.RunNumber &&
-            job.emotionLines != null && !string.IsNullOrEmpty(job.emotion))
+            job.emotionLines?.Any(line => !string.IsNullOrWhiteSpace(line?.generatedText)) == true)
             .ToDictionary(job => LocalStoryDialogueQueue.AuthoredJobId(job.storyPath, job.characterId));
     }
 

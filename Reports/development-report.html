@@ -845,6 +845,16 @@ unity command run_script --caller plugin --skill unity-cli --file AgentScripts/K
 <p>2026-11-29 · 새 게임과 다음 회차의 시작 배분에서 지능 코인을 5~10개로 제한했다. 힘·속도·매력은 각 1~10개 범위에서 무작위로 배분하고 네 계열 합계는 20개다. 시작 배분 이후에는 기존 코인 사용과 저장 복원 규칙이 적용된다. 고지능 전용 대사의 조건은 7개다. <a href="../Assets/Decision_YYS/Scripts/SaveSystem/SaveManager.cs">시작 잔액 계산</a></p>
 <p>Unity CLI로 실제 초기화 함수에 2,000개 시드를 넣어 지능 최솟값, 총합, 잔액과 저장용 데이터의 일치를 확인했다. 세 계열 각각에서 1~10개가 모두 등장했고, 미시작 회차의 균등 복구는 5개씩이었다. 임시 파일은 만들지 않았다.</p>
 </section>
+<hr><section id="saved-next-run-dialogue">
+<h2>다음 회차 갱도에서 저장된 NPC 재작성 대사 표시</h2>
+<p>2026-11-29 · 로컬 HEAD 및 원격 main <code>d16161bd</code>에서 시작했다. 이전 회차 큐를 읽을 때 감정값 대신 공백이 아닌 저장 대사가 있는지 확인한다. 대상 회차, 대본 모드, 장소·NPC, 대사 경로와 원문 일치 조건은 유지했다. 이미 시작한 대화의 체크포인트는 저장돼 있던 문구를 그대로 복원한다. <a href="../Assets/Decision_YYS/Scripts/GameSystem/DecisionManager.StoryPack.cs">대사 적용 코드</a></p>
+<table><tr><th>검증</th><th>결과</th></tr>
+<tr><td>대상 회차 첫 조우와 반복</td><td>원본 저장은 브룩과 대화 중이어서, 격리 복사본 두 개의 조우 진행 상태만 조우 직전으로 되돌렸다. 두 번 모두 메인 메뉴에서 2회차를 이어한 뒤 이동 입력으로 MAIN-01 브룩과 조우했다. 실제 대화창에 ‘어제는 이 곡괭이로 바위를 갈아 놓았지.’가 표시됐다. <a href="../Builds/SavedNpcDialogueReview/fresh.png">첫 조우 캡처</a> · <a href="../Builds/SavedNpcDialogueReview/fresh-repeat.png">반복 캡처</a></td></tr>
+<tr><td>진행 중인 대화와 원문</td><td>조우 중이던 상태를 보존한 복사본은 저장된 네 번째 문장과 대화 진행 위치를 유지했다. 별도 복사본에서 첫 문장의 생성문을 공백으로 바꾸면 원문이 표시됐다. <a href="../Builds/SavedNpcDialogueReview/checkpoint.png">진행 중 대화 복원</a> · <a href="../Builds/SavedNpcDialogueReview/fallback.png">원문 표시</a></td></tr>
+<tr><td>API</td><td>격리 플레이의 API 전송기를 계수용 전송기로 연결했다. 네 실행의 호출은 각각 0건이었다.</td></tr>
+</table>
+<p>Unity CLI의 <code>playmode-verification-loop.md</code>를 참고했다. 임시 실행기 <code>Builds/SavedNpcDialogueReview/ReviewSavedNpcDialogue.cs</code>와 격리 저장은 Git에서 제외하고 정리 대기 상태로 보관했다.</p>
+</section>
 </body></html>
 
 
