@@ -218,7 +218,10 @@ public static class VerifyDirectLlm
         }
     }
 
-    private static async Task CheckLocationDialogue(bool partial, bool freeRewrite = false)
+    private enum BatchFixture { Partial, EmptyFirst, UnknownFirst, AllInvalid }
+
+    private static async Task CheckLocationDialogue(bool partial, bool freeRewrite = false,
+        BatchFixture fixture = BatchFixture.Partial)
     {
         const string path = "AuthoredMine/MAIN-02";
         string artifacts = Path.GetFullPath(Path.Combine("Builds", "CompactDialogueReview"));
@@ -258,7 +261,7 @@ public static class VerifyDirectLlm
 
         if (freeRewrite)
         {
-            await CheckFreeRewrite(store, (SaveIOService)constructor.Invoke(new object[] { root }), sourceRows);
+            await CheckFreeRewrite(store, (SaveIOService)constructor.Invoke(new object[] { root }), sourceRows, fixture);
             return;
         }
 
@@ -356,7 +359,8 @@ public static class VerifyDirectLlm
             $"HTTP requests: {calls}; batches: 1; resumed line retries: {retryOriginals.Count}; duplicate requests after completion: 0");
     }
 
-    private static async Task CheckFreeRewrite(SaveIOService store, SaveIOService reopened, JObject[] sourceRows)
+    private static async Task CheckFreeRewrite(SaveIOService store, SaveIOService reopened, JObject[] sourceRows,
+        BatchFixture fixture)
     {
         string artifacts = Path.GetFullPath(Path.Combine("Builds", "FreeRewriteReview"));
         Directory.CreateDirectory(artifacts);
@@ -367,12 +371,18 @@ public static class VerifyDirectLlm
             ["choices[0].coin_options[0].dialogue[0]"] = "무거운 갱목을 받칠 때 이게 도움이 되겠어."
         };
         var byOriginal = sourceRows.ToDictionary(row => (string)row["text"], row => row.Path);
+        bool exhausted = fixture == BatchFixture.AllInvalid;
+        bool recover = fixture is BatchFixture.EmptyFirst or BatchFixture.UnknownFirst;
+        if (recover)
+            edits["choices[0].coin_options[0].dialogue[0]"] = (string)sourceRows.Last()["text"];
         var fake = new Fake();
         fake.Handler = (request, _) =>
         {
             var body = JObject.Parse(request.Body);
-            File.WriteAllText(Path.Combine(artifacts, "free-request.json"), body.ToString());
-            Check((string)body["systemInstruction"]["parts"][0]["text"] == DirectStoryGenerator.FreeRewriteSystemPrompt,
+            if (fixture == BatchFixture.Partial) File.WriteAllText(Path.Combine(artifacts, "free-request.json"), body.ToString());
+            string system = request.Provider == DirectLlmProvider.Gemini ? (string)body["systemInstruction"]["parts"][0]["text"]
+                : (string)body["messages"][0]["content"];
+            Check(system == DirectStoryGenerator.FreeRewriteSystemPrompt,
                 "trial sends the requested system instruction");
             var data = JObject.Parse(DialoguePrompt(request));
             var sections = (JArray)data["sections"];
@@ -382,6 +392,20 @@ public static class VerifyDirectLlm
                 rows.All(row => row.Count == 3 && row["id"] != null && row["speaker"] != null && row["original"] != null) &&
                 rows.Select(row => (string)row["speaker"]).Distinct().Count() == 2, "only location, branch context, identities and original dialogue");
             var output = new JArray();
+            if ((recover || exhausted) && request.Provider == DirectLlmProvider.Gemini)
+            {
+                if (fixture == BatchFixture.UnknownFirst)
+                    output.Add(new JObject { ["id"] = "unknown", ["text"] = "미등록 ID의 대사." });
+                return Task.FromResult(Reply(request.Provider, new JObject { ["lines"] = output }.ToString(Formatting.None)));
+            }
+            if (exhausted)
+            {
+                var invalid = new JObject { ["id"] = rows[0]["id"], ["text"] = " " };
+                output.Add(invalid);
+                if (request.Provider == DirectLlmProvider.Cloudflare)
+                    output.Add(new JObject { ["id"] = rows[0]["id"], ["text"] = "중복된 ID의 본문." });
+                return Task.FromResult(Reply(request.Provider, new JObject { ["lines"] = output }.ToString(Formatting.None)));
+            }
             foreach (var row in rows.Reverse())
             {
                 string path = byOriginal[(string)row["original"]];
@@ -399,12 +423,20 @@ public static class VerifyDirectLlm
             await LocalStoryDialogueQueue.Process(store, job, generator, CancellationToken.None);
         var saved = LocalStoryDialogueQueue.Load(reopened, 1).jobs.SelectMany(job => job.emotionLines).ToArray();
         Check(saved.Length == 6 && saved.All(line => line.finished && (
-            edits.TryGetValue(line.authoredLinePath, out string text) ?
+            !exhausted && edits.TryGetValue(line.authoredLinePath, out string text) ?
                 line.generatedText == text && !line.emotionFallback :
                 string.IsNullOrEmpty(line.generatedText) && line.emotionFallback)), "whole-line edits persist and blank, duplicate, missing IDs restore originals");
         Check(LocalStoryDialogueRules.Rejection((string)sourceRows[3]["text"], edits["opening[3]"]) != null,
             "free rewrite persisted a sentence rejected by the baseline wording rules");
-        Check(fake.Calls.Count == 1 && LocalStoryDialogueQueue.Next(reopened) == null, "one request with no line retries on reopening");
+        int expectedCalls = exhausted ? 3 : recover ? 2 : 1;
+        Check(fake.Calls.Select(request => request.Provider).SequenceEqual(Enum.GetValues(typeof(DirectLlmProvider))
+            .Cast<DirectLlmProvider>().Take(expectedCalls)) && LocalStoryDialogueQueue.Next(reopened) == null,
+            "providers are tried once in order; completed or restored rows are not retried");
+        Check(exhausted
+            ? saved.All(line => line.emotionFallback && string.IsNullOrEmpty(line.apiProvider))
+            : saved.Where(line => !line.emotionFallback).All(line => line.apiProvider == (recover ? "Groq" : "Gemini")),
+            "only accepted rows are attributed to the successful provider");
+        if (fixture != BatchFixture.Partial) return;
         File.WriteAllText(Path.Combine(artifacts, "saved-dialogue.json"), new JArray(saved.Select(line => new JObject
         {
             ["path"] = line.authoredLinePath, ["original"] = line.originalText,
@@ -462,6 +494,9 @@ public static class VerifyDirectLlm
         await CheckLocationDialogue(false);
         await CheckLocationDialogue(true);
         await CheckLocationDialogue(false, freeRewrite: true);
+        await CheckLocationDialogue(false, freeRewrite: true, fixture: BatchFixture.EmptyFirst);
+        await CheckLocationDialogue(false, freeRewrite: true, fixture: BatchFixture.UnknownFirst);
+        await CheckLocationDialogue(false, freeRewrite: true, fixture: BatchFixture.AllInvalid);
         await CheckLegacyLocationDialogue();
         var fake = new Fake(); var client = Client(fake);
         var first = await client.GenerateAsync(Messages, 512, 17, CancellationToken.None);

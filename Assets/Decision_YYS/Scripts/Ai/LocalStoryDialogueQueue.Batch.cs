@@ -109,40 +109,66 @@ public static partial class LocalStoryDialogueQueue
         if (batch == null || batch.Targets.Count == 0) return;
 
         DirectLlmResult result = null;
-        try { result = await generator.RewriteDialogueBatchAsync(batch.Payload(freeRewrite), token, freeRewrite); }
-        catch (DirectLlmGenerationException)
+        var valid = new Dictionary<string, string>(StringComparer.Ordinal);
+        IReadOnlyList<DirectLlmAttempt> attempts;
+        int unexpectedIds = 0;
+        string RejectEmptyBatch(string rawText)
+        {
+            valid.Clear();
+            var keyed = ((JArray)DirectLlmProtocol.Parse(rawText)["lines"]).OfType<JObject>()
+                .Where(row => row["id"]?.Type == JTokenType.String)
+                .ToLookup(row => (string)row["id"], StringComparer.Ordinal);
+            unexpectedIds = keyed.Count(group => !batch.Targets.ContainsKey(group.Key));
+            foreach (var group in keyed)
+            {
+                if (!batch.Targets.ContainsKey(group.Key) || group.Count() != 1) continue;
+                var row = group.Single();
+                if (row.Count != 2 || row["text"]?.Type != JTokenType.String) continue;
+                string text = (string)row["text"];
+                if (!string.IsNullOrWhiteSpace(text)) valid.Add(group.Key, text);
+            }
+            return valid.Count == 0 ? "NoValidDialogueLines" : null;
+        }
+
+        try
+        {
+            result = await generator.RewriteDialogueBatchAsync(batch.Payload(freeRewrite), token, freeRewrite, RejectEmptyBatch);
+            attempts = result.Attempts;
+        }
+        catch (DirectLlmGenerationException error)
         {
             token.ThrowIfCancellationRequested();
+            valid.Clear();
+            attempts = error.Attempts;
             // The trial restores unresolved rows. The baseline can retry them one at a time.
         }
         token.ThrowIfCancellationRequested();
-        var replies = result == null ? Array.Empty<JObject>() :
-            ((JArray)DirectLlmProtocol.Parse(result.RawText)["lines"]).OfType<JObject>().ToArray();
-        var keyed = replies.Where(row => row["id"]?.Type == JTokenType.String)
-            .ToLookup(row => (string)row["id"], StringComparer.Ordinal);
-        int accepted = 0;
+        int accepted = 0, changed = 0;
         foreach (var entry in batch.Targets)
         {
             var line = entry.Value.Line;
             line.locationBatchAttempted = true;
-            var rows = keyed[entry.Key].ToArray();
-            string text = rows.Length == 1 && rows[0].Count == 2 && rows[0]["text"]?.Type == JTokenType.String
-                ? (string)rows[0]["text"] : null;
+            bool acceptedLine = valid.TryGetValue(entry.Key, out string text);
             if (freeRewrite)
             {
-                StoreLine(line, line.originalText, (text, result?.Provider.ToString(), result?.Model),
-                    string.IsNullOrWhiteSpace(text));
-                if (!line.emotionFallback) accepted++;
-                continue;
+                StoreLine(line, line.originalText,
+                    (text, acceptedLine ? result.Provider.ToString() : null, acceptedLine ? result.Model : null), !acceptedLine);
             }
-            if (LocalStoryDialogueRules.Rejection(line.originalText, text) != null) continue;
-            CompleteLine(line, line.originalText, (text, result.Provider.ToString(), result.Model));
+            else
+            {
+                if (!acceptedLine || LocalStoryDialogueRules.Rejection(line.originalText, text) != null) continue;
+                CompleteLine(line, line.originalText, (text, result.Provider.ToString(), result.Model));
+            }
+            if (!acceptedLine) continue;
             accepted++;
+            if (!string.Equals(line.originalText, text, StringComparison.Ordinal)) changed++;
         }
         SaveJobs(store, current.sourceRun, batch.Targets.Values.Select(target => target.Job).Distinct());
-        int unexpectedIds = keyed.Count(group => !batch.Targets.ContainsKey(group.Key));
+        string outcomes = string.Join(", ", attempts.Select(attempt => $"{attempt.Provider}:{attempt.Code}"));
+        string remaining = freeRewrite ? "원문 복원" : "줄별 재시도";
         LocalStoryLog.Write(LocalStoryLogStage.Working,
-            $"{current.storyPath} / 장소 묶음 {accepted}/{batch.Targets.Count}줄 통과 / 미등록 ID {unexpectedIds}개",
+            $"{current.storyPath} / 장소 묶음 유효 {accepted}/{batch.Targets.Count}줄 / 변경 {changed}줄 / " +
+            $"{remaining} {batch.Targets.Count - accepted}줄 / 미등록 ID {unexpectedIds}개 / {outcomes}",
             activity: "대사 생성");
     }
 

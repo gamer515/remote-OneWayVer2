@@ -26,7 +26,8 @@ namespace OneWay.Decision.DirectLlm
             "원문에 없는 사실이나 의도는 추가하지 말고, 자연스럽게 바꾸기 어려운 줄은 원문을 그대로 써 줘.\n\n" +
             "입력 대사 ID별 최종 문장을 JSON으로 반환해 줘.\n{\"lines\":[{\"id\":\"입력 대사 ID\",\"text\":\"최종 대사\"}]}";
 
-        internal Task<DirectLlmResult> RewriteDialogueBatchAsync(JObject input, CancellationToken token, bool freeRewrite) =>
+        internal Task<DirectLlmResult> RewriteDialogueBatchAsync(JObject input, CancellationToken token, bool freeRewrite,
+            Func<string, string> rejectBatch) =>
             client.GenerateDialogueBatchAsync(new JArray(
                 new JObject
                 {
@@ -37,7 +38,7 @@ namespace OneWay.Decision.DirectLlm
                         "각 입력 ID를 한 번씩 포함한 JSON만 반환해 줘.\n{\"lines\":[{\"id\":\"1\",\"text\":\"최종 대사\"}]}"
                 },
                 new JObject { ["role"] = "user", ["content"] = input.ToString(Formatting.None) }
-            ).ToString(Formatting.None), token);
+            ).ToString(Formatting.None), token, rejectBatch);
 
         internal static string DialogueMessages(LocalStoryEmotionLine line, string emotion, string original, bool nextRun = false)
         {
