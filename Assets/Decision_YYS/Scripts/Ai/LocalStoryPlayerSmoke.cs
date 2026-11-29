@@ -139,7 +139,7 @@ public sealed class LocalStoryPlayerSmoke : MonoBehaviour
             _ => new DirectLlmCredentials("smoke-test-only", new string('a', 32)),
             requestTimeoutSeconds: 3, providerCooldown: TimeSpan.FromMinutes(2)));
         samplingFrames = true;
-        try { await LocalStoryDialogueQueue.Process(store, job, generator, token); }
+        try { await LocalStoryDialogueQueue.Process(store, job, generator, token, freeRewrite: false); }
         finally { samplingFrames = false; }
 
         var saved = LocalStoryDialogueQueue.Load(store, 1).jobs.Single();

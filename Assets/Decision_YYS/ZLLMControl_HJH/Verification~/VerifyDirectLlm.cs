@@ -67,7 +67,7 @@ public static class VerifyDirectLlm
             string prompt = DialoguePrompt(fake.Calls.Single());
             Check(prompt.Contains("35~85자") && prompt.Contains("사실") && prompt.Contains("존댓말"),
                 "content instructions and numeric range on every provider");
-            var input = JObject.Parse(prompt.Substring(prompt.IndexOf("\n\n", StringComparison.Ordinal) + 2));
+            var input = JObject.Parse(prompt.Split('\n').Last());
             Check(input.Count == 3 && (string)input["npc"]["personality"] == line.personality &&
                 (string)input["emotion"] == "기쁨" && (string)input["original"] == original, "NPC, emotion and source dialogue");
         }
@@ -144,7 +144,7 @@ public static class VerifyDirectLlm
             { sourceRun = 1, targetRun = 2, finalized = true, jobs = new List<LocalStoryDialogueJob> { job } });
         var queueFake = new Fake { Handler = (r, t) => Task.FromResult(Reply(r.Provider,
             DialogueJson(DialoguePrompt(r).Contains("35~85자") ? maximum : "네"))) };
-        await LocalStoryDialogueQueue.Process(store, job, new DirectStoryGenerator(Client(queueFake)), CancellationToken.None);
+        await LocalStoryDialogueQueue.Process(store, job, new DirectStoryGenerator(Client(queueFake)), CancellationToken.None, freeRewrite: false);
         var saved = LocalStoryDialogueQueue.Load(store, 1).jobs.Single();
         Check(queueFake.Calls.Count == 2 && DialoguePrompt(queueFake.Calls[0]).Contains("35~85자") &&
             DialoguePrompt(queueFake.Calls[1]).Contains("1~28자"), "unavailable script preserves individual source ranges");
@@ -180,7 +180,45 @@ public static class VerifyDirectLlm
             "Gemma result within range is rejected for changed content");
     }
 
-    private static async Task CheckLocationDialogue(bool partial)
+    private static void CheckNextRunEmotions()
+    {
+        string[] expected = { "분노", "경멸", "두려움", "슬픔" };
+        Check(LocalStoryEmotion.NextRunEmotionsFor(null).SequenceEqual(expected) &&
+            LocalStoryEmotion.NextRunEmotionsFor(new JArray("기쁨", "존중")).SequenceEqual(expected),
+            "next-run default applies to missing or unsupported location options");
+        Check(LocalStoryEmotion.NextRunEmotionsFor(new JArray("기쁨", " 슬픔 ", "분노", "분노"))
+            .SequenceEqual(new[] { "슬픔", "분노" }), "only supported location emotions survive");
+        var script = MineLearningStation.ReadContent("Stories/CHUNK-01/MAIN-01_V1");
+        string original = (string)script["opening"][4]["text"];
+        string changed = original.Replace("작업을 버틸", "무너질");
+        Check(LocalStoryDialogueLength.Allows(original, changed) &&
+            LocalStoryDialogueRules.Rejection(original, changed) == "DialogueContentChanged",
+            "known mine-line meaning reversal is rejected within structural bounds");
+        string pickaxe = (string)script["opening"][0]["text"];
+        Check(LocalStoryDialogueRules.Rejection(pickaxe, "어제는 바위 좀 쪼갰어…") == "DialogueContentChanged" &&
+            LocalStoryDialogueRules.Rejection(pickaxe, "하… " + pickaxe) == null,
+            "tool omission is rejected and a short interjection remains valid");
+        Check(LocalStoryDialogueRules.Rejection(pickaxe, pickaxe.Replace("쪼갰어", "쪼갰소이다")) == "DialogueContentChanged" &&
+            LocalStoryDialogueRules.Rejection("선생님, 작업을 시작했습니다.", "선생님, 작업을 시작했어.") == "DialogueContentChanged",
+            "both casual-to-formal and formal-to-casual shifts are rejected");
+        Check(LocalStoryDialogueRules.Rejection((string)script["opening"][2]["text"],
+            "자루 드는 것만… 손목이 떨려.") == "DialogueContentChanged",
+            "the observed Gemma reply cannot omit the timing and condition");
+        var line = new LocalStoryEmotionLine();
+        var completeLine = typeof(LocalStoryDialogueQueue).GetMethod("CompleteLine", BindingFlags.NonPublic | BindingFlags.Static);
+        completeLine.Invoke(null, new object[] { line, original, (changed, "Gemma", "test") });
+        Check(line.finished && line.emotionFallback && line.generatedText == null && line.originalText == original,
+            "invalid Gemma line finishes with authored text");
+        foreach (string emotion in expected)
+        {
+            var messages = JArray.Parse(LocalStoryGemmaDialogue.Messages(line, emotion, original, nextRun: true));
+            string prompt = (string)messages[0]["content"];
+            Check(prompt.Contains(LocalStoryDialogueRules.NextRunInstructions) && prompt.Contains("[감정] " + emotion),
+                "Gemma receives shared rules and assigned emotion");
+        }
+    }
+
+    private static async Task CheckLocationDialogue(bool partial, bool freeRewrite = false)
     {
         const string path = "AuthoredMine/MAIN-02";
         string artifacts = Path.GetFullPath(Path.Combine("Builds", "CompactDialogueReview"));
@@ -203,7 +241,7 @@ public static class VerifyDirectLlm
                 jobId = path + "|" + group.Key + "|Short", storyPath = path, placeId = "MAIN-02",
                 authoredPack = true, authoredStoryPackMode = "Short", characterId = group.Key,
                 model = DirectStoryGenerator.ModelName, sourceRun = 1, targetRun = 2, revision = 1, sequence = index + 1,
-                emotion = index == 0 ? "당황" : "존중",
+                emotion = freeRewrite ? null : index == 0 ? "당황" : "존중",
                 emotionLines = group.Select((row, i) => new LocalStoryEmotionLine
                 {
                     cardIndex = i, authoredLinePath = row.Path, originalText = (string)row["text"],
@@ -217,6 +255,12 @@ public static class VerifyDirectLlm
         {
             sourceRun = 1, targetRun = 2, authoredStoryPackMode = "Short", finalized = true, jobs = jobs
         });
+
+        if (freeRewrite)
+        {
+            await CheckFreeRewrite(store, (SaveIOService)constructor.Invoke(new object[] { root }), sourceRows);
+            return;
+        }
 
         const string edit = "갱목 아래쪽에 흰 가루가 쌓였네.";
         string prefix = partial ? "partial" : "success";
@@ -233,6 +277,9 @@ public static class VerifyDirectLlm
             if (prompt.StartsWith("{", StringComparison.Ordinal))
             {
                 var input = JObject.Parse(prompt);
+                var payload = JObject.Parse(request.Body);
+                Check(((string)payload["systemInstruction"]["parts"][0]["text"])
+                    .Contains(LocalStoryDialogueRules.NextRunInstructions), "actual batch HTTP payload contains shared prose rules");
                 File.WriteAllText(Path.Combine(artifacts, prefix + "-request.json"), JObject.Parse(request.Body).ToString());
                 var sections = (JArray)input["sections"];
                 var editable = sections.SelectMany(section => (JArray)section["lines"]).OfType<JArray>().ToArray();
@@ -266,7 +313,7 @@ public static class VerifyDirectLlm
                 File.WriteAllText(Path.Combine(artifacts, prefix + "-response.json"), response.ToString());
                 return Task.FromResult(Reply(request.Provider, response.ToString(Formatting.None)));
             }
-            string original = (string)JObject.Parse(prompt.Substring(prompt.IndexOf("\n\n", StringComparison.Ordinal) + 2))["original"];
+            string original = (string)JObject.Parse(prompt.Split('\n').Last())["original"];
             if (!cancel.IsCancellationRequested)
             {
                 cancel.Cancel(); // Interrupt the first failed row after the valid batch rows have been checkpointed.
@@ -280,7 +327,7 @@ public static class VerifyDirectLlm
         {
             try
             {
-                await LocalStoryDialogueQueue.Process(store, jobs[0], generator, cancel.Token);
+                await LocalStoryDialogueQueue.Process(store, jobs[0], generator, cancel.Token, freeRewrite: false);
                 throw new InvalidOperationException("Expected an interrupted retry");
             }
             catch (OperationCanceledException) { }
@@ -291,7 +338,7 @@ public static class VerifyDirectLlm
         }
         var reopened = (SaveIOService)constructor.Invoke(new object[] { root });
         while (LocalStoryDialogueQueue.Next(reopened) is LocalStoryDialogueJob next)
-            await LocalStoryDialogueQueue.Process(reopened, next, generator, CancellationToken.None);
+            await LocalStoryDialogueQueue.Process(reopened, next, generator, CancellationToken.None, freeRewrite: false);
         var final = LocalStoryDialogueQueue.Load(reopened, 1);
         Check(final.jobs.All(job => job.status == "Ready") &&
             final.jobs.SelectMany(job => job.emotionLines).Single(line => line.authoredLinePath == "opening[0]").generatedText == edit,
@@ -302,11 +349,67 @@ public static class VerifyDirectLlm
             Check(retryOriginals.SequenceEqual(new[] { "opening[2]", "opening[3]", "opening[4]" }
                 .Select(p => (string)script.SelectToken(p)["text"])), "duplicates, omissions, and content violations alone are retried");
         int calls = fake.Calls.Count;
-        foreach (var job in jobs) await LocalStoryDialogueQueue.Process(reopened, job, generator, CancellationToken.None);
+        foreach (var job in jobs) await LocalStoryDialogueQueue.Process(reopened, job, generator, CancellationToken.None, freeRewrite: false);
         Check(calls == (partial ? 5 : 1) && fake.Calls.Count == calls && LocalStoryDialogueQueue.Next(reopened) == null,
             "success, partial retries and reopening have the expected request count");
         File.WriteAllText(Path.Combine(artifacts, prefix + "-count.txt"),
             $"HTTP requests: {calls}; batches: 1; resumed line retries: {retryOriginals.Count}; duplicate requests after completion: 0");
+    }
+
+    private static async Task CheckFreeRewrite(SaveIOService store, SaveIOService reopened, JObject[] sourceRows)
+    {
+        string artifacts = Path.GetFullPath(Path.Combine("Builds", "FreeRewriteReview"));
+        Directory.CreateDirectory(artifacts);
+        var edits = new Dictionary<string, string>
+        {
+            ["opening[0]"] = "갱목 밑을 봐. 하얀 가루가 쌓였어.",
+            ["opening[3]"] = "그대로 뒀다간 사람이 다칠 거야. 그렇다고 지금 갈면 채굴을 멈춰야 하고.",
+            ["choices[0].coin_options[0].dialogue[0]"] = "무거운 갱목을 받칠 때 이게 도움이 되겠어."
+        };
+        var byOriginal = sourceRows.ToDictionary(row => (string)row["text"], row => row.Path);
+        var fake = new Fake();
+        fake.Handler = (request, _) =>
+        {
+            var body = JObject.Parse(request.Body);
+            File.WriteAllText(Path.Combine(artifacts, "free-request.json"), body.ToString());
+            Check((string)body["systemInstruction"]["parts"][0]["text"] == DirectStoryGenerator.FreeRewriteSystemPrompt,
+                "trial sends the requested system instruction");
+            var data = JObject.Parse(DialoguePrompt(request));
+            var sections = (JArray)data["sections"];
+            var rows = sections.SelectMany(section => (JArray)section["lines"]).OfType<JObject>().ToArray();
+            Check(data.Count == 2 && (string)data["location"] == "금 간 갱목" && sections.Count == 2 &&
+                ((string)sections[1]["context"]).Contains("힘 코인 2개") && rows.Length == 6 &&
+                rows.All(row => row.Count == 3 && row["id"] != null && row["speaker"] != null && row["original"] != null) &&
+                rows.Select(row => (string)row["speaker"]).Distinct().Count() == 2, "only location, branch context, identities and original dialogue");
+            var output = new JArray();
+            foreach (var row in rows.Reverse())
+            {
+                string path = byOriginal[(string)row["original"]];
+                if (path == "opening[4]") continue;
+                var reply = new JObject { ["id"] = row["id"], ["text"] = path == "opening[1]" ? " " :
+                    edits.TryGetValue(path, out string edit) ? edit : "중복 응답" };
+                output.Add(reply);
+                if (path == "opening[2]") output.Add(reply.DeepClone());
+            }
+            output.Add(new JObject { ["id"] = "unknown", ["text"] = "미등록 ID의 대사." });
+            return Task.FromResult(Reply(request.Provider, new JObject { ["lines"] = output }.ToString(Formatting.None)));
+        };
+        var generator = new DirectStoryGenerator(Client(fake));
+        while (LocalStoryDialogueQueue.Next(store) is LocalStoryDialogueJob job)
+            await LocalStoryDialogueQueue.Process(store, job, generator, CancellationToken.None);
+        var saved = LocalStoryDialogueQueue.Load(reopened, 1).jobs.SelectMany(job => job.emotionLines).ToArray();
+        Check(saved.Length == 6 && saved.All(line => line.finished && (
+            edits.TryGetValue(line.authoredLinePath, out string text) ?
+                line.generatedText == text && !line.emotionFallback :
+                string.IsNullOrEmpty(line.generatedText) && line.emotionFallback)), "whole-line edits persist and blank, duplicate, missing IDs restore originals");
+        Check(LocalStoryDialogueRules.Rejection((string)sourceRows[3]["text"], edits["opening[3]"]) != null,
+            "free rewrite persisted a sentence rejected by the baseline wording rules");
+        Check(fake.Calls.Count == 1 && LocalStoryDialogueQueue.Next(reopened) == null, "one request with no line retries on reopening");
+        File.WriteAllText(Path.Combine(artifacts, "saved-dialogue.json"), new JArray(saved.Select(line => new JObject
+        {
+            ["path"] = line.authoredLinePath, ["original"] = line.originalText,
+            ["applied"] = string.IsNullOrEmpty(line.generatedText) ? line.originalText : line.generatedText
+        })).ToString());
     }
 
     private static async Task CheckLegacyLocationDialogue()
@@ -344,7 +447,7 @@ public static class VerifyDirectLlm
             }.ToString(Formatting.None)));
         } };
         foreach (var job in jobs)
-            await LocalStoryDialogueQueue.Process(store, job, new DirectStoryGenerator(Client(fake)), CancellationToken.None);
+            await LocalStoryDialogueQueue.Process(store, job, new DirectStoryGenerator(Client(fake)), CancellationToken.None, freeRewrite: false);
         Check(fake.Calls.Count == 1 && LocalStoryDialogueQueue.Load(store, 1).jobs.All(job => job.status == "Ready"),
             "linked legacy scripts use one request and keep both existing per-story commits");
     }
@@ -355,8 +458,10 @@ public static class VerifyDirectLlm
         CheckDialogue();
         await CheckDialogueLength();
         await CheckDialogueContent();
+        CheckNextRunEmotions();
         await CheckLocationDialogue(false);
         await CheckLocationDialogue(true);
+        await CheckLocationDialogue(false, freeRewrite: true);
         await CheckLegacyLocationDialogue();
         var fake = new Fake(); var client = Client(fake);
         var first = await client.GenerateAsync(Messages, 512, 17, CancellationToken.None);

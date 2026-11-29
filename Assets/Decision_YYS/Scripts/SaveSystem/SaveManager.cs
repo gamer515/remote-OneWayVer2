@@ -6,6 +6,7 @@ public class SaveManager
 {
     internal const string CoastEndingPhase = "coast-ending";
     private const int StartingAbilityCoinsPerType = 5;
+    private const int MinimumStartingIntelligenceCoins = 5;
     private readonly ProfileData profile;
     private GameProgress cachedProgress;
 
@@ -464,13 +465,13 @@ public class SaveManager
         int[] balances = Enumerable.Repeat(StartingAbilityCoinsPerType, 4).ToArray();
         if (randomize)
         {
-            const int minimum = 1, maximum = 10, total = 20;
+            const int minimum = 1, maximum = 10, total = 20, intelligenceIndex = 2;
             var random = new System.Random(progress.runSeed);
             // Rejecting other totals gives every valid four-ability allocation the same chance.
             do
             {
                 for (int i = 0; i < balances.Length; i++)
-                    balances[i] = random.Next(minimum, maximum + 1);
+                    balances[i] = random.Next(i == intelligenceIndex ? MinimumStartingIntelligenceCoins : minimum, maximum + 1);
             }
             while (balances.Sum() != total);
         }

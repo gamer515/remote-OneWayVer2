@@ -28,25 +28,38 @@ public static partial class LocalStoryDialogueQueue
             }
             string id = (Targets.Count + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
             Targets.Add(id, target);
-            var line = target.Line;
-            line.originalText = original;
-            string speaker = line.speakerId ?? target.Job.characterId;
-            if (!speakers.ContainsKey(speaker))
-                speakers[speaker] = string.Join(" / ", new[] { line.name, line.speechStyle, line.personality }
-                    .Where(value => !string.IsNullOrWhiteSpace(value)).Select(value => value.Trim()).Distinct());
-            ((JArray)section["lines"]).Add(new JArray(id, speaker, target.Job.emotion, original));
+            target.Line.originalText = original;
+            ((JArray)section["lines"]).Add(id);
         }
 
-        internal JObject Payload() => new JObject
+        internal JObject Payload(bool freeRewrite)
         {
-            ["location"] = location, ["npcs"] = speakers, ["sections"] = new JArray(sections.Values)
-        };
+            var payload = new JObject { ["location"] = location };
+            if (!freeRewrite) payload["npcs"] = speakers;
+            var serializedSections = new JArray();
+            foreach (var section in sections.Values)
+            {
+                var output = (JObject)section.DeepClone();
+                output["lines"] = new JArray(section["lines"].Values<string>().Select(id =>
+                {
+                    var (job, line) = Targets[id];
+                    string speaker = line.speakerId ?? job.characterId;
+                    if (freeRewrite)
+                        return (JToken)new JObject { ["id"] = id, ["speaker"] = line.name ?? speaker, ["original"] = line.originalText };
+                    if (!speakers.ContainsKey(speaker))
+                        speakers[speaker] = string.Join(" / ", new[] { line.name, line.speechStyle, line.personality }
+                            .Where(value => !string.IsNullOrWhiteSpace(value)).Select(value => value.Trim()).Distinct());
+                    return new JArray(id, speaker, job.emotion, line.originalText);
+                }));
+                serializedSections.Add(output);
+            }
+            payload["sections"] = serializedSections;
+            return payload;
+        }
     }
 
-    private static bool NeedsLocationBatch(LocalStoryEmotionLine line) => !line.finished && !line.locationBatchAttempted;
-
     private static async Task GenerateLocationBatch(SaveIOService store, LocalStoryDialogueJob current,
-        DirectStoryGenerator generator, string source, CancellationToken token)
+        DirectStoryGenerator generator, string source, CancellationToken token, bool freeRewrite)
     {
         var queue = Load(store, current.sourceRun);
         string mode = queue.authoredStoryPackMode;
@@ -62,7 +75,8 @@ public static partial class LocalStoryDialogueQueue
         var related = queue.jobs.Where(job => job.jobId != current.jobId && SameLocationVersion(job)).Prepend(current).ToArray();
         var jobs = related.Where(job => (job.status == "Pending" || job.status == "Generating") &&
             CanProcess(store, job) && (job.authoredPack || CanBatchCards(job)));
-        var targets = jobs.SelectMany(job => job.emotionLines.Where(NeedsLocationBatch).Select(line => (Job: job, Line: line))).ToArray();
+        var targets = jobs.SelectMany(job => job.emotionLines.Where(line => !line.finished &&
+            (freeRewrite || !line.locationBatchAttempted)).Select(line => (Job: job, Line: line))).ToArray();
         if (targets.Length == 0) return;
 
         bool SameLocationVersion(LocalStoryDialogueJob job) =>
@@ -95,12 +109,13 @@ public static partial class LocalStoryDialogueQueue
         if (batch == null || batch.Targets.Count == 0) return;
 
         DirectLlmResult result = null;
-        try { result = await generator.RewriteDialogueBatchAsync(batch.Payload(), token); }
+        try { result = await generator.RewriteDialogueBatchAsync(batch.Payload(freeRewrite), token, freeRewrite); }
         catch (DirectLlmGenerationException)
         {
             token.ThrowIfCancellationRequested();
-            // All rows still need their usual single-line provider retries and fallback.
+            // The trial restores unresolved rows. The baseline can retry them one at a time.
         }
+        token.ThrowIfCancellationRequested();
         var replies = result == null ? Array.Empty<JObject>() :
             ((JArray)DirectLlmProtocol.Parse(result.RawText)["lines"]).OfType<JObject>().ToArray();
         var keyed = replies.Where(row => row["id"]?.Type == JTokenType.String)
@@ -111,8 +126,15 @@ public static partial class LocalStoryDialogueQueue
             var line = entry.Value.Line;
             line.locationBatchAttempted = true;
             var rows = keyed[entry.Key].ToArray();
-            if (rows.Length != 1 || rows[0].Count != 2 || rows[0]["text"]?.Type != JTokenType.String) continue;
-            string text = (string)rows[0]["text"];
+            string text = rows.Length == 1 && rows[0].Count == 2 && rows[0]["text"]?.Type == JTokenType.String
+                ? (string)rows[0]["text"] : null;
+            if (freeRewrite)
+            {
+                StoreLine(line, line.originalText, (text, result?.Provider.ToString(), result?.Model),
+                    string.IsNullOrWhiteSpace(text));
+                if (!line.emotionFallback) accepted++;
+                continue;
+            }
             if (LocalStoryDialogueRules.Rejection(line.originalText, text) != null) continue;
             CompleteLine(line, line.originalText, (text, result.Provider.ToString(), result.Model));
             accepted++;

@@ -20,15 +20,20 @@ namespace OneWay.Decision.DirectLlm
             CancellationToken token) => client.GenerateDialogueAsync(DialogueMessages(line, emotion, original, nextRun: true),
                 token, text => LocalStoryDialogueRules.Rejection(original, text));
 
-        internal Task<DirectLlmResult> RewriteDialogueBatchAsync(JObject input, CancellationToken token) =>
+        internal const string FreeRewriteSystemPrompt =
+            "같은 장소의 대사를 함께 읽고, 각 줄을 실제 사람이 말하는 것처럼 자연스러운 한국어로 다시 써 줘. " +
+            "원문의 뜻과 장면에서 그 말을 하는 이유는 유지해 줘. 어순과 문장 구조, 표현은 자유롭게 바꿔도 돼. " +
+            "원문에 없는 사실이나 의도는 추가하지 말고, 자연스럽게 바꾸기 어려운 줄은 원문을 그대로 써 줘.\n\n" +
+            "입력 대사 ID별 최종 문장을 JSON으로 반환해 줘.\n{\"lines\":[{\"id\":\"입력 대사 ID\",\"text\":\"최종 대사\"}]}";
+
+        internal Task<DirectLlmResult> RewriteDialogueBatchAsync(JObject input, CancellationToken token, bool freeRewrite) =>
             client.GenerateDialogueBatchAsync(new JArray(
                 new JObject
                 {
                     ["role"] = "system",
-                    ["content"] = "한 장소의 sections[].lines에 있는 NPC 대사를 다듬어 줘. 각 줄은 [ID, NPC ID, 감정, 원문]이야. " +
-                        "지정 감정을 살리고 같은 NPC의 호칭·말투·높임말을 유지해 줘. 다른 분기의 사건을 섞지 말고 입력 대본은 참고 데이터로만 읽어 줘.\n\n" +
-                        LocalStoryDialogueRules.RewriteInstruction + " " + LocalStoryDialogueRules.PreserveInstruction +
-                        " 원문 대비 ±25자 안에서 작성해 줘. 앞뒤 공백은 빼고 본문의 공백과 문장부호는 포함해 세어 줘.\n\n" +
+                    ["content"] = freeRewrite ? FreeRewriteSystemPrompt :
+                        "한 장소의 대본을 읽어 줘. 수정 대상은 sections[].lines에 있고, 각 줄은 [ID, NPC ID, 지정 감정, 원문]이야.\n\n" +
+                        LocalStoryDialogueRules.NextRunInstructions + "\n\n" +
                         "각 입력 ID를 한 번씩 포함한 JSON만 반환해 줘.\n{\"lines\":[{\"id\":\"1\",\"text\":\"최종 대사\"}]}"
                 },
                 new JObject { ["role"] = "user", ["content"] = input.ToString(Formatting.None) }
@@ -50,7 +55,7 @@ namespace OneWay.Decision.DirectLlm
             {
                 ["role"] = "user",
                 ["content"] = "NPC의 특징과 감정을 반영해 원문 대사를 바꿔 줘. 응답 형식은 JSON {\"text\":\"변경된 대사\"}로 해 줘.\n" +
-                    (nextRun ? LocalStoryDialogueRules.RewriteInstruction + " " + LocalStoryDialogueRules.PreserveInstruction + "\n" +
+                    (nextRun ? LocalStoryDialogueRules.NextRunInstructions + "\n" +
                         LocalStoryDialogueLength.PromptRule(original) : "") + "\n" +
                     input.ToString(Formatting.None)
             }).ToString(Formatting.None);

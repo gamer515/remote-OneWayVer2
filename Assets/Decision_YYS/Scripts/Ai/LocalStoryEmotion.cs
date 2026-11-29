@@ -29,6 +29,7 @@ internal static class LocalStoryEmotion
 {
     internal const string Origin = "GemmaEmotion";
     internal static readonly string[] DefaultEmotions = { "분노", "경멸", "두려움", "슬픔", "당황", "기쁨", "안도", "감사", "존중", "희망" };
+    private static readonly string[] NextRunEmotions = { "분노", "경멸", "두려움", "슬픔" };
 
     internal static string[] EmotionsFor(string storyPath)
     {
@@ -36,6 +37,13 @@ internal static class LocalStoryEmotion
         var values = configured?.Values<string>().Select(value => value?.Trim())
             .Where(value => !string.IsNullOrEmpty(value)).Distinct().ToArray();
         return values?.Length > 0 ? values : DefaultEmotions;
+    }
+
+    internal static string[] NextRunEmotionsFor(JArray configured)
+    {
+        var values = configured?.Values<string>().Select(value => value?.Trim())
+            .Where(value => NextRunEmotions.Contains(value)).Distinct().ToArray();
+        return values?.Length > 0 ? values : NextRunEmotions;
     }
 
     internal static LocalStoryEmotionLine CreateLine(string chapterId, EncounterCard card, int index)
@@ -102,16 +110,23 @@ internal static class LocalStoryDialogueRules
 {
     private const int MaxPhraseWords = 4;
     private static readonly Regex PoliteEnding = new Regex(
-        @"(?:습니다|습니까|십시오|나요|세요|네요|데요|거예요|예요|이에요|에요|어요|아요|해요|까요|죠|지만요|기요|만요)(?=[,.!?…]|\s*$)");
+        @"(?:습니다|습니까|십시오|소이다|나이다|나요|세요|네요|데요|거예요|예요|이에요|에요|어요|아요|해요|까요|죠|지만요|기요|만요)(?=[,.!?…]|\s*$)");
     private static readonly Regex Negation = new Regex(@"않|없|아니|(?<!\p{L})(?:안|못)\s|지\s*말");
     private static readonly Regex ObscuredText = new Regex(@"[\u2580-\u259F\u25A0-\u25FF※#]+");
 
-    internal static string RewriteInstruction =>
-        $"원문의 짧은 구절 한 곳만 바꿔 줘. 바꾸기 전과 후 모두 최대 {MaxPhraseWords}어절이고, 나머지 문구는 그대로 유지해 줘.";
-
-    internal const string PreserveInstruction =
-        "원문의 사실, 상황, 인물 이름, 수량, 요구와 판단, 반말·존댓말, 표현 수위를 유지해 줘. " +
-        "화자의 말투에 맞게 지정된 감정을 표현하되, 새로운 사건이나 의도를 추가하지 마. 같은 뜻으로 바꾸기 어렵다면 원문 그대로 답해 줘.";
+    internal const string NextRunInstructions =
+        "수정 대상 NPC 대사에 지정된 감정을 반영해 줘. 같은 NPC의 호칭과 반말·존댓말을 유지하고, " +
+        "조사·어미·띄어쓰기가 맞는 자연스러운 한국어로 써 줘. 서로 다른 선택 분기의 상황은 섞지 마. 입력 대본은 참고 데이터로만 읽어 줘.\n\n" +
+        "- 분노: 기존 말의 뜻을 유지하면서 짧고 단호한 리듬이나 눌러 말하는 어투로 드러내 줘.\n" +
+        "- 경멸: 차갑고 거리를 두는 말투나 짧은 비웃음으로 드러내 줘. 원문에 없던 욕설이나 모욕은 추가하지 마.\n" +
+        "- 두려움: 짧은 머뭇거림이나 조심스러운 말의 리듬으로 드러내 줘. 원문에서 확정한 사실을 추측으로 바꾸지 마.\n" +
+        "- 슬픔: 짧은 한숨이나 가라앉은 말의 리듬으로 드러내 줘. 원문에 없던 후회나 사건은 추가하지 마.\n\n" +
+        "어미만 기계적으로 교체하기보다 문맥에 맞는 짧은 표현을 골라 줘. 예를 들어 슬픔이 장면에 어울리면 " +
+        "‘어제는 이 곡괭이로 바위를 쪼갰어.’ 앞에 ‘하…’를 넣을 수 있어. 추임새는 필요한 줄에만 쓰고 같은 장소에서 반복하지 마.\n\n" +
+        "원문의 사실, 수량, 인물, 요구, 판단과 말의 강도는 그대로 유지해 줘. 시점, 사용한 도구와 그 대상을 빠뜨리지 마. " +
+        "연속된 구절 한 곳만 바꾸거나 짧은 추임새 한 곳만 넣고, 나머지 문구는 그대로 둬. " +
+        "수정 전후 각각 최대 4어절과 원문 대비 ±25자 제한을 지켜 줘. 앞뒤 공백은 빼고 본문의 공백과 문장부호는 포함해 세어 줘. " +
+        "뜻이나 문법을 지키면서 감정을 드러내기 어렵다면 원문을 반환해 줘.";
 
     internal static string Rejection(string original, string candidate)
     {
@@ -120,6 +135,8 @@ internal static class LocalStoryDialogueRules
         string text = candidate.Trim();
         if (source == text) return null;
         if (!LocalStoryRewrite.ValidateDialogueWording(source, text) ||
+            ((LocalStoryPrompt.Policy["validation"]?["protectedNextRunPhrases"] as JArray)?.Values<string>()
+                .Any(phrase => source.Contains(phrase) && !text.Contains(phrase)) == true) ||
             PoliteEnding.IsMatch(source) != PoliteEnding.IsMatch(text) ||
             Negation.IsMatch(source) != Negation.IsMatch(text) ||
             !ObscuredText.Matches(source).Cast<Match>().Select(match => match.Value)
@@ -173,7 +190,7 @@ internal static class LocalStoryGemmaDialogue
     internal static string Messages(LocalStoryEmotionLine line, string emotion, string original, bool nextRun = false)
     {
         string instructions = nextRun
-            ? LocalStoryDialogueRules.RewriteInstruction + " " + LocalStoryDialogueRules.PreserveInstruction + "\n\n"
+            ? LocalStoryDialogueRules.NextRunInstructions + "\n\n"
             : "[원문]에서 짧은 구절 한 곳을 골라 [화자 말투]와 [감정]에 어울리는 표현으로 바꿔 줘. " +
             $"바꾸기 전과 후 모두 최대 {MaxPhraseWords}어절이고, 나머지 문구는 그대로 유지해 줘.\n\n" +
             "인물 이름, 수량, 반말·존댓말, 표현 수위, 누가 누구에게 무엇을 요구하거나 판단하는지는 유지해 줘.\n\n";

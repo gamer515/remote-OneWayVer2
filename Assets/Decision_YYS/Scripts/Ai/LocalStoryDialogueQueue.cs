@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Newtonsoft.Json.Linq;
 using OneWay.Decision.DirectLlm;
 using UnityEngine;
 
@@ -45,6 +46,8 @@ using UnityEngine;
 /// <summary>Persistent next-run work. No in-progress dialogue replacement and no implicit memory promotion.</summary>
 public static partial class LocalStoryDialogueQueue
 {
+    private static readonly bool FreeRewriteTrial = true;
+
     internal static string AuthoredJobId(string storyPath, string npcId) => storyPath + "|" + npcId;
 
     internal static string AuthoredMode(LocalStoryDialogueJob job, string fallback) =>
@@ -164,22 +167,23 @@ public static partial class LocalStoryDialogueQueue
         var played = progress.guideProgress?.runHistory?.Where(card => card != null && include(card)).ToArray()
             ?? Array.Empty<PlayedEncounterCardRecord>();
         bool changed = RecordPlayedStories(queue, played);
-        changed |= RecordAuthoredStories(queue, played, MineAuthoredStory.ModeId(progress.guideProgress?.authoredMine?.shortStoryPack == true));
+        string authoredMode = MineAuthoredStory.ModeId(progress.guideProgress?.authoredMine?.shortStoryPack == true);
+        changed |= RecordAuthoredStories(queue, played, authoredMode);
 
         // Older waiting jobs were already recorded at completed locations.
         var waiting = queue.jobs.Where(job => job.status == "WaitingForRunEnd").ToArray();
         if (waiting.Length > 0)
         {
-            var random = new System.Random(Guid.NewGuid().GetHashCode());
-            var authoredEmotions = LocalStoryEmotion.DefaultEmotions;
-            string shared = queue.jobs.FirstOrDefault(job => job.authoredPack && !string.IsNullOrWhiteSpace(job.emotion))?.emotion
-                ?? authoredEmotions[random.Next(authoredEmotions.Length)];
+            var random = FreeRewriteTrial ? null : new System.Random(Guid.NewGuid().GetHashCode());
             foreach (var job in waiting)
             {
-                var emotions = LocalStoryEmotion.EmotionsFor(job.storyPath);
-                job.emotion = job.authoredPack ? shared : emotions[random.Next(emotions.Length)];
+                if (random != null && string.IsNullOrWhiteSpace(job.emotion))
+                {
+                    var emotions = NextRunEmotionsFor(job, progress.runSeed, queue.authoredStoryPackMode ?? authoredMode);
+                    job.emotion = emotions[random.Next(emotions.Length)];
+                }
                 job.status = "Pending";
-                job.generationPart = "감정 · " + job.emotion;
+                job.generationPart = FreeRewriteTrial ? "자유 재작성" : "감정 · " + job.emotion;
             }
             changed = true;
         }
@@ -188,6 +192,19 @@ public static partial class LocalStoryDialogueQueue
         int pending = queue.jobs.Count(job => job.status == "Pending");
         LocalStoryLog.Write(LocalStoryLogStage.Request,
             $"장소 이야기 종료 · {pending}개 대기 / {run + 1}회차용", activity: "대사 생성");
+    }
+
+    internal static string[] NextRunEmotionsFor(LocalStoryDialogueJob job, int seed, string mode)
+    {
+        JToken configured = ChapterContentCatalog.Info(job.storyPath)?["rewriteEmotions"];
+        if (job.authoredPack && job.storyPath?.StartsWith(MineAuthoredStory.Prefix, StringComparison.Ordinal) == true)
+        {
+            string id = job.storyPath.Substring(MineAuthoredStory.Prefix.Length);
+            string version = AuthoredMode(job, mode);
+            var script = MineAuthoredStory.ReadDialogueVersion(id, seed, version == "Short").FirstOrDefault().Script;
+            configured = script?["rewriteEmotions"] ?? configured;
+        }
+        return LocalStoryEmotion.NextRunEmotionsFor(configured as JArray);
     }
 
     private static bool RecordPlayedStories(LocalStoryDialogueQueueData queue, PlayedEncounterCardRecord[] played)
@@ -256,7 +273,7 @@ public static partial class LocalStoryDialogueQueue
 
     public static bool CanProcess(SaveIOService store, LocalStoryDialogueJob job)
     {
-        if (job?.emotionLines?.Count is null or 0 || string.IsNullOrWhiteSpace(job.emotion) ||
+        if (job?.emotionLines?.Count is null or 0 || (!FreeRewriteTrial && string.IsNullOrWhiteSpace(job.emotion)) ||
             job.targetRun != job.sourceRun + 1 || (!job.authoredPack && ChapterContentCatalog.Info(job.storyPath) == null)) return false;
         int current = CurrentRun(store);
         return current == job.sourceRun || current == job.targetRun;
@@ -329,9 +346,13 @@ public static partial class LocalStoryDialogueQueue
     }
 
     private static void CompleteLine(LocalStoryEmotionLine line, string original,
-        (string Text, string Provider, string Model) result)
+        (string Text, string Provider, string Model) result) =>
+        StoreLine(line, original, result, LocalStoryDialogueRules.Rejection(original, result.Text) != null);
+
+    private static void StoreLine(LocalStoryEmotionLine line, string original,
+        (string Text, string Provider, string Model) result, bool fallback)
     {
-        line.emotionFallback = LocalStoryDialogueRules.Rejection(original, result.Text) != null;
+        line.emotionFallback = fallback;
         // An absent override uses the canonical dialogue both for authored and stored stories.
         line.generatedText = line.emotionFallback ? null : result.Text;
         line.rejection = line.emotionFallback ? "유효한 대사가 없어 원문을 사용합니다." : null;
@@ -341,8 +362,11 @@ public static partial class LocalStoryDialogueQueue
         line.finished = true;
     }
 
-    public static async Task Process(SaveIOService store, LocalStoryDialogueJob job,
-        DirectStoryGenerator generator, CancellationToken token)
+    public static Task Process(SaveIOService store, LocalStoryDialogueJob job,
+        DirectStoryGenerator generator, CancellationToken token) => Process(store, job, generator, token, FreeRewriteTrial);
+
+    internal static async Task Process(SaveIOService store, LocalStoryDialogueJob job,
+        DirectStoryGenerator generator, CancellationToken token, bool freeRewrite)
     {
         if (!CanProcess(store, job)) return;
         job = Load(store, job.sourceRun)?.jobs.FirstOrDefault(candidate => candidate.jobId == job.jobId);
@@ -365,19 +389,25 @@ public static partial class LocalStoryDialogueQueue
         job.model = DirectStoryGenerator.ModelName;
         SaveJob(store, job);
         int remaining = job.emotionLines.Count(line => !line.finished);
+        string rewriteLabel = freeRewrite ? "자유 재작성" : job.emotion;
         LocalStoryLog.Write(LocalStoryLogStage.Working,
-            $"{job.storyPath} / {job.emotion} / {remaining}줄 남음 / {job.targetRun}회차용", activity: "대사 생성");
+            $"{job.storyPath} / {rewriteLabel} / {remaining}줄 남음 / {job.targetRun}회차용", activity: "대사 생성");
         try
         {
             var cards = job.authoredPack ? null : JsonUtility.FromJson<EncounterCardRoot>(source);
-            await GenerateLocationBatch(store, job, generator, source, token);
+            await GenerateLocationBatch(store, job, generator, source, token, freeRewrite);
             foreach (var line in job.emotionLines.Where(line => !line.finished))
             {
                 token.ThrowIfCancellationRequested();
                 var card = job.authoredPack ? new EncounterCard { text = line.originalText } : cards.MainStory[line.cardIndex];
-                var result = await GenerateLine(generator, job, line, card.text, token);
-                token.ThrowIfCancellationRequested();
-                CompleteLine(line, card.text, result);
+                if (freeRewrite)
+                    StoreLine(line, card.text, default, fallback: true);
+                else
+                {
+                    var result = await GenerateLine(generator, job, line, card.text, token);
+                    token.ThrowIfCancellationRequested();
+                    CompleteLine(line, card.text, result);
+                }
                 SaveJob(store, job);
             }
 
@@ -411,7 +441,7 @@ public static partial class LocalStoryDialogueQueue
             int gemmaLines = accepted.Count(line => line.apiProvider == LocalStoryGemmaDialogue.ProviderName);
             job.generationWinner = gemmaLines == 0 ? job.model :
                 gemmaLines == accepted.Length ? LocalStoryGemmaDialogue.ProviderName : "Direct HTTP + Gemma";
-            job.generationPart = job.emotion + " · " + accepted.Length + "/" + job.emotionLines.Count + "줄";
+            job.generationPart = rewriteLabel + " · " + accepted.Length + "/" + job.emotionLines.Count + "줄";
             LocalStoryLog.Write(LocalStoryLogStage.Complete,
                 $"{job.storyPath} / {job.generationPart} / {job.targetRun}회차용", activity: "대사 생성");
         }
