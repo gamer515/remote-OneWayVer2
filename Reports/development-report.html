@@ -870,6 +870,22 @@ unity command run_script --caller plugin --skill unity-cli --file AgentScripts/K
 <p>SIDE-29는 원래 2회차 배치에서 저장 대상 에린 대신 베론이 등장해 원문을 표시했다. 1회차의 배치 시드를 적용한 별도 복사본은 에린과 조우했고, 기존 생성문 ‘이제는 돌보다 수저가 더 무겁지.’가 API 호출 0건으로 표시됐다. Ready 작업은 변경 전후 같았다. <a href="../Builds/BatchProviderReview/SIDE-29.png">SIDE-29 화면</a></p>
 <p>임시 실행기 <code>Builds/BatchProviderReview/VerifyBatchProviderTemporary.cs</code>, <code>Builds/BatchProviderReview/ReviewBatchProviderScene.cs</code>와 격리 저장은 Git 제외 및 정리 대기 상태다.</p>
 </section>
+<hr><section id="free-rewrite-emotion">
+<h2>다음 회차 자유 재작성에 NPC 감정 전달</h2>
+<p>2026-11-29 · 시작 커밋 <code>e84952d8</code>, 작업 트리는 깨끗했다. 새 NPC 작업이 대기에 들어갈 때 분노·경멸·두려움·슬픔 중 하나를 지정한다. 감정이 비어 있는 기존 미완료 작업은 장소 요청을 보내기 전에 한 번 선택해 저장하고, 공급자 전환이나 다시 실행할 때 재사용한다. 완료된 작업에는 손대지 않는다. <a href="../Assets/Decision_YYS/Scripts/Ai/LocalStoryDialogueQueue.cs">작업 감정 저장</a></p>
+<table><tr><th>단계</th><th>확인 결과</th></tr>
+<tr><td>요청</td><td>한 장소의 대사를 함께 보내며, 각 대사의 기존 ID·화자·원문에 <code>emotion</code>만 추가했다. 시스템 프롬프트는 지정 감정을 자연스러운 한국어 표현과 리듬에 녹이는 지침으로 교체했다. 자유 재작성의 검증과 원문 복원 규칙을 재사용한다. <a href="../Assets/Decision_YYS/Scripts/Ai/LocalStoryDialogueQueue.Batch.cs">요청 구성</a> · <a href="../Assets/Decision_YYS/ZLLMControl_HJH/Runtime/DirectStoryGenerator.cs">시스템 프롬프트</a></td></tr>
+<tr><td>모의 공급자</td><td>같은 MAIN-02 대본으로 네 감정의 HTTP 요청을 캡처했다. 각 요청에서 <code>emotion</code>을 제거하면 이전 요청의 사용자 본문과 같았다. 공급자 전환 전후에도 감정이 같았고, ID 검사와 원문 복원을 포함한 Unity 검사 172개를 통과했다. 외부 API는 호출하지 않았다. <a href="../Builds/FreeRewriteEmotionReview/Verification.log">회귀 검사 기록</a> · <a href="../Assets/Decision_YYS/ZLLMControl_HJH/Verification~/VerifyDirectLlm.cs">검증 코드</a></td></tr>
+<tr><td>2회차 대화창</td><td>이전 보존본의 복사본 네 개에서 MAIN-02에 감정을 하나씩 지정하고 메인 메뉴에서 2회차를 열었다. 각각 모의 공급자 요청 1회로 새 문장이 저장됐고, 도르와 조우하자 같은 문장이 실제 대화창에 표시됐다. 다른 장소의 Ready 작업은 기존 기록과 일치했다. <a href="../Builds/FreeRewriteEmotionReview/분노.png">분노</a> · <a href="../Builds/FreeRewriteEmotionReview/경멸.png">경멸</a> · <a href="../Builds/FreeRewriteEmotionReview/두려움.png">두려움</a> · <a href="../Builds/FreeRewriteEmotionReview/슬픔.png">슬픔</a></td></tr>
+</table>
+<p>임시 실행기 <code>Builds/FreeRewriteEmotionReview/VerifyFreeRewriteEmotionTemporary.cs</code>, <code>Builds/FreeRewriteEmotionReview/ReviewFreeRewriteEmotionScene.cs</code>와 격리 저장은 Git에서 제외하고 정리 대기 상태로 보관한다.</p>
+</section>
+<hr><section id="windows-exe-free-rewrite-emotion">
+<h2>Windows x64 실행 파일</h2>
+<p>2026-11-29 · <code>e84952d8</code>와 작업 트리의 자유 재작성 감정 변경을 포함해 Unity 6000.3.12f1 일반 Windows x64 Mono 빌드를 만들었다. 기본 활성 씬 5개와 기존 Gemma 패키징을 사용했다. 빌드는 오류 0건, 경고 26건으로 성공했다. 폴더 크기는 약 4.19 GiB다. <a href="../Builds/Windows-x64-20261129/OneWay.exe">OneWay.exe</a></p>
+<p>실행 파일을 시작해 플레이어가 응답하고 내장 Gemma 모델의 Windows CNG SHA-256 검사가 완료된 것을 확인했다. 게임 시작 버튼은 누르지 않았다. 실행 전후 저장 JSON 해시는 동일했다. <a href="../Builds/Windows-x64-20261129-startup.log">실행 로그</a></p>
+<p>실행 파일을 이동할 때는 <code>Windows-x64-20261129</code> 폴더 전체를 복사한다. Unity가 자동으로 바꾼 글꼴 캐시와 성능 테스트 리소스의 복원은 자동 검토에서 거절돼 작업 트리에 남았다. 임시 코드는 만들지 않았다. Unity CLI의 <code>build-run-test.md</code>를 참고했다.</p>
+</section>
 </body></html>
 
 

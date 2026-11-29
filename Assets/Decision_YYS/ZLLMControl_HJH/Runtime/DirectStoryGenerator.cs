@@ -21,10 +21,11 @@ namespace OneWay.Decision.DirectLlm
                 token, text => LocalStoryDialogueRules.Rejection(original, text));
 
         internal const string FreeRewriteSystemPrompt =
-            "같은 장소의 대사를 함께 읽고, 각 줄을 실제 사람이 말하는 것처럼 자연스러운 한국어로 다시 써 줘. " +
-            "원문의 뜻과 장면에서 그 말을 하는 이유는 유지해 줘. 어순과 문장 구조, 표현은 자유롭게 바꿔도 돼. " +
-            "원문에 없는 사실이나 의도는 추가하지 말고, 자연스럽게 바꾸기 어려운 줄은 원문을 그대로 써 줘.\n\n" +
-            "입력 대사 ID별 최종 문장을 JSON으로 반환해 줘.\n{\"lines\":[{\"id\":\"입력 대사 ID\",\"text\":\"최종 대사\"}]}";
+            "같은 장소의 대사를 읽고, 원문의 뜻과 상황을 유지하면서 실제 사람이 말하는 것처럼 자연스러운 한국어로 다시 써 줘. " +
+            "각 줄에 지정된 감정을 문장 표현과 말의 리듬에 녹여 줘. 분노는 단호하게, 경멸은 냉담하게, 두려움은 조심스럽게, 슬픔은 가라앉은 느낌으로 표현해 줘. " +
+            "원문의 반말·존댓말은 유지하고, 새로운 사실·의도·모욕을 추가하지 마. 어순과 문장 구조는 자유롭게 바꿔도 돼. " +
+            "감정 이름이나 같은 추임새를 반복해서 붙이지 마. 뜻이 달라질 것 같으면 해당 줄은 원문을 써 줘.\n\n" +
+            "입력 ID별로 최종 문장을 JSON으로 반환해 줘.\n{\"lines\":[{\"id\":\"입력 대사 ID\",\"text\":\"최종 대사\"}]}";
 
         internal Task<DirectLlmResult> RewriteDialogueBatchAsync(JObject input, CancellationToken token, bool freeRewrite,
             Func<string, string> rejectBatch) =>

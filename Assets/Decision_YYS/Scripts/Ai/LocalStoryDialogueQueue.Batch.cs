@@ -45,7 +45,10 @@ public static partial class LocalStoryDialogueQueue
                     var (job, line) = Targets[id];
                     string speaker = line.speakerId ?? job.characterId;
                     if (freeRewrite)
-                        return (JToken)new JObject { ["id"] = id, ["speaker"] = line.name ?? speaker, ["original"] = line.originalText };
+                        return (JToken)new JObject
+                        {
+                            ["id"] = id, ["speaker"] = line.name ?? speaker, ["original"] = line.originalText, ["emotion"] = job.emotion
+                        };
                     if (!speakers.ContainsKey(speaker))
                         speakers[speaker] = string.Join(" / ", new[] { line.name, line.speechStyle, line.personality }
                             .Where(value => !string.IsNullOrWhiteSpace(value)).Select(value => value.Trim()).Distinct());
@@ -107,6 +110,16 @@ public static partial class LocalStoryDialogueQueue
                 batch = BuildCardBatch(current, targets, source);
         }
         if (batch == null || batch.Targets.Count == 0) return;
+
+        // Pending jobs created before emotion was added may still have no assignment.
+        var unassigned = batch.Targets.Values.Select(target => target.Job)
+            .Where(job => string.IsNullOrWhiteSpace(job.emotion)).Distinct().ToArray();
+        if (unassigned.Length > 0)
+        {
+            var random = new System.Random(Guid.NewGuid().GetHashCode());
+            foreach (var job in unassigned) AssignEmotion(job, seed, mode, random);
+            SaveJobs(store, current.sourceRun, unassigned);
+        }
 
         DirectLlmResult result = null;
         var valid = new Dictionary<string, string>(StringComparer.Ordinal);

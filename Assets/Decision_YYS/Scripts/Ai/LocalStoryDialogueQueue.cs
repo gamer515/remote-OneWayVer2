@@ -174,14 +174,10 @@ public static partial class LocalStoryDialogueQueue
         var waiting = queue.jobs.Where(job => job.status == "WaitingForRunEnd").ToArray();
         if (waiting.Length > 0)
         {
-            var random = FreeRewriteTrial ? null : new System.Random(Guid.NewGuid().GetHashCode());
+            var random = new System.Random(Guid.NewGuid().GetHashCode());
             foreach (var job in waiting)
             {
-                if (random != null && string.IsNullOrWhiteSpace(job.emotion))
-                {
-                    var emotions = NextRunEmotionsFor(job, progress.runSeed, queue.authoredStoryPackMode ?? authoredMode);
-                    job.emotion = emotions[random.Next(emotions.Length)];
-                }
+                AssignEmotion(job, progress.runSeed, queue.authoredStoryPackMode ?? authoredMode, random);
                 job.status = "Pending";
                 job.generationPart = FreeRewriteTrial ? "자유 재작성" : "감정 · " + job.emotion;
             }
@@ -192,6 +188,13 @@ public static partial class LocalStoryDialogueQueue
         int pending = queue.jobs.Count(job => job.status == "Pending");
         LocalStoryLog.Write(LocalStoryLogStage.Request,
             $"장소 이야기 종료 · {pending}개 대기 / {run + 1}회차용", activity: "대사 생성");
+    }
+
+    private static void AssignEmotion(LocalStoryDialogueJob job, int seed, string mode, System.Random random)
+    {
+        if (!string.IsNullOrWhiteSpace(job.emotion)) return;
+        var emotions = NextRunEmotionsFor(job, seed, mode);
+        job.emotion = emotions[random.Next(emotions.Length)];
     }
 
     internal static string[] NextRunEmotionsFor(LocalStoryDialogueJob job, int seed, string mode)

@@ -221,7 +221,7 @@ public static class VerifyDirectLlm
     private enum BatchFixture { Partial, EmptyFirst, UnknownFirst, AllInvalid }
 
     private static async Task CheckLocationDialogue(bool partial, bool freeRewrite = false,
-        BatchFixture fixture = BatchFixture.Partial)
+        BatchFixture fixture = BatchFixture.Partial, string emotion = null)
     {
         const string path = "AuthoredMine/MAIN-02";
         string artifacts = Path.GetFullPath(Path.Combine("Builds", "CompactDialogueReview"));
@@ -244,7 +244,7 @@ public static class VerifyDirectLlm
                 jobId = path + "|" + group.Key + "|Short", storyPath = path, placeId = "MAIN-02",
                 authoredPack = true, authoredStoryPackMode = "Short", characterId = group.Key,
                 model = DirectStoryGenerator.ModelName, sourceRun = 1, targetRun = 2, revision = 1, sequence = index + 1,
-                emotion = freeRewrite ? null : index == 0 ? "당황" : "존중",
+                emotion = freeRewrite ? emotion : index == 0 ? "당황" : "존중",
                 emotionLines = group.Select((row, i) => new LocalStoryEmotionLine
                 {
                     cardIndex = i, authoredLinePath = row.Path, originalText = (string)row["text"],
@@ -261,7 +261,7 @@ public static class VerifyDirectLlm
 
         if (freeRewrite)
         {
-            await CheckFreeRewrite(store, (SaveIOService)constructor.Invoke(new object[] { root }), sourceRows, fixture);
+            await CheckFreeRewrite(store, (SaveIOService)constructor.Invoke(new object[] { root }), sourceRows, fixture, emotion);
             return;
         }
 
@@ -360,7 +360,7 @@ public static class VerifyDirectLlm
     }
 
     private static async Task CheckFreeRewrite(SaveIOService store, SaveIOService reopened, JObject[] sourceRows,
-        BatchFixture fixture)
+        BatchFixture fixture, string emotion)
     {
         string artifacts = Path.GetFullPath(Path.Combine("Builds", "FreeRewriteReview"));
         Directory.CreateDirectory(artifacts);
@@ -376,10 +376,12 @@ public static class VerifyDirectLlm
         if (recover)
             edits["choices[0].coin_options[0].dialogue[0]"] = (string)sourceRows.Last()["text"];
         var fake = new Fake();
+        JArray firstSections = null;
         fake.Handler = (request, _) =>
         {
             var body = JObject.Parse(request.Body);
-            if (fixture == BatchFixture.Partial) File.WriteAllText(Path.Combine(artifacts, "free-request.json"), body.ToString());
+            if (fixture == BatchFixture.Partial)
+                File.WriteAllText(Path.Combine(artifacts, emotion == null ? "free-request.json" : $"request-{emotion}.json"), body.ToString());
             string system = request.Provider == DirectLlmProvider.Gemini ? (string)body["systemInstruction"]["parts"][0]["text"]
                 : (string)body["messages"][0]["content"];
             Check(system == DirectStoryGenerator.FreeRewriteSystemPrompt,
@@ -389,8 +391,20 @@ public static class VerifyDirectLlm
             var rows = sections.SelectMany(section => (JArray)section["lines"]).OfType<JObject>().ToArray();
             Check(data.Count == 2 && (string)data["location"] == "금 간 갱목" && sections.Count == 2 &&
                 ((string)sections[1]["context"]).Contains("힘 코인 2개") && rows.Length == 6 &&
-                rows.All(row => row.Count == 3 && row["id"] != null && row["speaker"] != null && row["original"] != null) &&
-                rows.Select(row => (string)row["speaker"]).Distinct().Count() == 2, "only location, branch context, identities and original dialogue");
+                rows.All(row => row.Count == 4 && row["id"] != null && row["speaker"] != null && row["original"] != null &&
+                    row["emotion"]?.Type == JTokenType.String) && rows.Select(row => (string)row["speaker"]).Distinct().Count() == 2,
+                "the compact payload adds only emotion to each dialogue row");
+            var assigned = LocalStoryDialogueQueue.Load(reopened, 1).jobs
+                .SelectMany(job => job.emotionLines.Select(line => (line.name, line.originalText, job.emotion)))
+                .ToDictionary(line => (line.name, line.originalText), line => line.emotion);
+            Check(rows.All(row =>
+            {
+                string sent = (string)row["emotion"];
+                return sent == assigned[((string)row["speaker"], (string)row["original"])] &&
+                    (emotion == null ? sent is "분노" or "경멸" or "두려움" or "슬픔" : sent == emotion);
+            }), "each NPC job has a persisted emotion before its first provider request");
+            if (firstSections == null) firstSections = (JArray)sections.DeepClone();
+            else Check(JToken.DeepEquals(firstSections, sections), "provider retry sends the same assigned emotions");
             var output = new JArray();
             if ((recover || exhausted) && request.Provider == DirectLlmProvider.Gemini)
             {
@@ -497,6 +511,8 @@ public static class VerifyDirectLlm
         await CheckLocationDialogue(false, freeRewrite: true, fixture: BatchFixture.EmptyFirst);
         await CheckLocationDialogue(false, freeRewrite: true, fixture: BatchFixture.UnknownFirst);
         await CheckLocationDialogue(false, freeRewrite: true, fixture: BatchFixture.AllInvalid);
+        foreach (string emotion in new[] { "분노", "경멸", "두려움", "슬픔" })
+            await CheckLocationDialogue(false, freeRewrite: true, emotion: emotion);
         await CheckLegacyLocationDialogue();
         var fake = new Fake(); var client = Client(fake);
         var first = await client.GenerateAsync(Messages, 512, 17, CancellationToken.None);
